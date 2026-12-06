@@ -1,0 +1,12 @@
+[Unit]
+Description=MBP13,3: power Thunderbolt off while nothing is plugged in (on battery), on at USB-C plug
+After=mbp-tb-sleep.service multi-user.target
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/mbp-tbauto run
+# never leave the ports dead when the daemon stops
+ExecStopPost=/bin/sh -c '[ -e /run/mbp-tbauto.off ] && rm -f /run/mbp-tbauto.off && /usr/local/sbin/mbp-tb on >/dev/null; true'
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

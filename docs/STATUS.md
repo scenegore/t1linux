@@ -21,6 +21,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | PC6/PC7 after S3 | ✅ | after each resume `mbp-tb-refresh.service`: soft TB re-cycle (root ports to D3 first, no power cut; the chips come back from the S3 power cut in a state that blocks PC6, +1.1 W) then `mbp-dgpu kick` (one Radeon runtime resume/suspend; it shares the CPU PEG controller with the TB ports and must cycle after them). ~1 min after wake: PC6 ~25 %, 1.5 W. USB-C ports drop out once for a few seconds |
 | PC6/PC7 right after boot | ✅ | PC6 30-35 %, PC7 ~16 %, 1.2 W from 1 min after boot (verified 2026-12-06); no extra kick needed |
 | Radeon off when idle (BACO) | ✅ | `mbp_baco` forces BACO on the Apple VBIOS; ~6 W saved |
+| Thunderbolt chips off when nothing is plugged in (on battery) | 🟡 | `mbp-tbauto.service`: after 30 s on battery with no USB-C device, display or charger, the TB chips are powered down (`mbp-tb off`); a plug event (GPE 0x55 left / 0x56 right, which fire even with the chips off) powers them back on, device usable ~5 s after plugging in. Saves ~1.4 W at idle (8.97 vs 10.38 W). Charging works with the chips off. Before suspend it powers them on so the normal sleep path runs. Opt out: `touch /etc/mbp-tbauto.disable`; status: `sudo mbp-tbauto status`. New 2026-12-06, day-long use pending |
 | Battery life measured end to end | 🟡 | not measured yet |
 | Hibernate | ❌ | not set up (masked) |
 
