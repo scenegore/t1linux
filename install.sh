@@ -73,6 +73,7 @@ run grubby --update-kernel=/boot/vmlinuz-$kver --remove-args="intel_iommu=on" --
 # --- 5. enable, rebuild initramfs ----------------------------------------------------------
 run systemctl daemon-reload
 units="mbp-tb-sleep.service mbp-d3cold-off.service mbp-lid-mark.service mbp-lid-guard.service"
+units="$units mbp-tbauto.service"   # TB chips off on battery with nothing plugged in; opt out: touch /etc/mbp-tbauto.disable
 # mbp-tb-refresh.service is not enabled: mbp-tb-sleep starts it after each resume (95-refresh.conf)
 [ $has_dgpu = 1 ] && units="$units mbp-dgpu-sleep.service"
 systemctl cat t1-touchbar-hw.service >/dev/null 2>&1 && units="$units mbp-t1-sleep.service"

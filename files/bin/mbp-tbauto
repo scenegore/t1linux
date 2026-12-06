@@ -1,0 +1,86 @@
+#!/bin/bash
+# mbp-tbauto [run|presleep|status] : power the Thunderbolt chips off while nothing is plugged in (on battery),
+# and back on when a USB-C plug event arrives.
+#  Plug detect while off: GPE 0x55 (left, PEG1) / 0x56 (right, PEG2) fire on plug and unplug even with
+#  the chips powered down (SSDT7 _L55/_L56, the macOS hotplug-wake lines). We only watch the counters.
+#  Off  : on battery, nothing on the TB/USB-C side (no TB devices, no USB devices behind XHC2/XHC3 or the
+#         PCH USB-C ports, no external display) for $IDLE s, and no other mbp-tb run in progress.
+#  On   : any GPE 0x55/0x56 count change while we hold TB off.
+#  Sleep: "presleep" (ExecStartPre of mbp-tb-sleep.service) turns TB back on first, so suspend/resume and
+#         the 9Z refresh run exactly the path they always ran.
+# Config: /etc/mbp-tbauto.disable (exists = never power off), /etc/mbp-tbauto.idle (seconds, default 30)
+set -u
+TB=/usr/local/sbin/mbp-tb
+FLAG=/run/mbp-tbauto.off          # exists while WE hold TB off
+G=/sys/firmware/acpi/interrupts
+IDLE=$(cat /etc/mbp-tbauto.idle 2>/dev/null || echo 30)
+GRACE=60                          # after start / after turning on: no power-off decisions for this long
+log() { echo "mbp-tbauto: $*"; }
+
+# PCH XHC1 ports wired to the USB-C connectors (same list as mbp-tb usbports)
+PCHPORTS="1-5 1-11 1-2 2-3 1-7"
+
+busy() { # prints the reason TB must stay on, or nothing
+  local f b r
+  [ -e /etc/mbp-tbauto.disable ] && { echo disabled; return; }
+  read -r r < /sys/class/power_supply/ADP1/online 2>/dev/null && [ "$r" = 1 ] && { echo "on AC"; return; }
+  for f in /sys/bus/thunderbolt/devices/[0-9]-[1-9]*; do [ -e "$f" ] && { echo "TB device ${f##*/}"; return; }; done
+  for b in /sys/bus/usb/devices/usb[0-9]*; do
+    case $(readlink -f $b) in */0000:00:01.[12]/*)
+      for f in /sys/bus/usb/devices/${b##*usb}-[0-9]*; do case $f in *:*) continue;; esac; [ -e "$f" ] && { echo "USB device ${f##*/} on TB bus"; return; }; done;; esac
+  done
+  for f in $PCHPORTS; do [ -e /sys/bus/usb/devices/$f ] && { echo "USB device $f on USB-C port"; return; }; done
+  for f in /sys/class/drm/card*-DP-* /sys/class/drm/card*-HDMI-*; do
+    [ -e $f/status ] && read -r r < $f/status && [ "$r" = connected ] && { echo "display ${f##*/}"; return; }
+  done
+  flock -n /run/mbp-tb.lock true 2>/dev/null || { echo "mbp-tb running"; return; }
+  systemctl is-active mbp-tb-refresh.service mbp-tb-sleep.service 2>/dev/null | grep -q -E '^(active|activating|deactivating|reloading)$' && { echo "sleep/refresh active"; return; }
+}
+gpes() { local a b; read -r a _ < $G/gpe55; read -r b _ < $G/gpe56; echo "$a/$b"; }
+
+case ${1:-run} in
+  presleep)
+    if [ -e $FLAG ]; then log "presleep: TB was auto-off, powering on before suspend"; rm -f $FLAG; $TB on >/dev/null; fi
+    exit 0 ;;
+  status)
+    [ -e $FLAG ] && echo "TB: auto-off" || echo "TB: on"
+    r=$(busy); echo "stay-on reason: ${r:-none (would power off after ${IDLE}s)}"; echo "gpe55/56: $(gpes)"; exit 0 ;;
+  run) ;;
+  *) echo "usage: $0 run|presleep|status"; exit 2 ;;
+esac
+
+# run: the daemon. Sleeps on a fifo read (no fork per tick).
+P=/run/mbp-tbauto.tick; [ -p $P ] || { rm -f $P; mkfifo $P; }; exec 7<>$P
+tick() { read -rt "$1" -u 7 _ ; true; }
+rm -f $FLAG
+log "started (idle ${IDLE}s, grace ${GRACE}s)"
+quiet=0; hold=$GRACE; last=$(gpes); n=0
+while :; do
+  tick 1
+  if [ -e $FLAG ]; then
+    cur=$(gpes)
+    if [ "$cur" != "$last" ]; then
+      log "plug event (gpe55/56 $last -> $cur), powering TB on"
+      t0=$SECONDS; rm -f $FLAG; $TB on >/dev/null
+      log "TB on after $((SECONDS-t0)) s"
+      last=$(gpes); hold=$GRACE; quiet=0
+    fi
+    continue
+  fi
+  # TB on: evaluate every 5 s
+  (( hold > 0 )) && { hold=$((hold-1)); continue; }
+  n=$(( (n+1) % 5 )); (( n == 0 )) || continue
+  r=$(busy)
+  if [ -n "$r" ]; then quiet=0; continue; fi
+  quiet=$((quiet+5))
+  if (( quiet >= IDLE )); then
+    log "nothing plugged in for ${quiet}s on battery, powering TB off"
+    t0=$SECONDS; : > $FLAG
+    if $TB off >/dev/null && [ -s /run/mbp-tb.off ]; then
+      log "TB off after $((SECONDS-t0)) s"
+    else
+      log "mbp-tb off failed, staying on"; rm -f $FLAG; $TB on >/dev/null; hold=600
+    fi
+    tick 3; last=$(gpes); quiet=0   # let late GPEs from the power-down settle
+  fi
+done
