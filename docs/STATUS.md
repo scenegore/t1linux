@@ -22,7 +22,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | PC6/PC7 right after boot | ✅ | PC6 30-35 %, PC7 ~16 %, 1.2 W from 1 min after boot (verified 2026-12-06); no extra kick needed |
 | Radeon off when idle (BACO) | ✅ | `mbp_baco` forces BACO on the Apple VBIOS; ~6 W saved |
 | Thunderbolt chips off when nothing is plugged in (on battery) | 🟡 | `mbp-tbauto.service`: after 30 s on battery with no USB-C device, display or charger, the TB chips are powered down (`mbp-tb off`); a plug event (GPE 0x55 left / 0x56 right, which fire even with the chips off) powers them back on, device usable ~5 s after plugging in. Saves ~1.4 W at idle (8.97 vs 10.38 W). Charging works with the chips off. Before suspend it powers them on so the normal sleep path runs. Opt out: `touch /etc/mbp-tbauto.disable`; status: `sudo mbp-tbauto status`. New 2026-12-06, day-long use pending |
-| Battery life measured end to end | 🟡 | not measured yet |
+| Battery life measured end to end | ✅ | ~61 Wh pack: idle 9.0 W (~6.8 h), YouTube 14.1 W with H.264 forced (~4.3 h, 16.7 W with VP9/AV1 in software), S3 lid closed ~0.65–0.9 W (~1–1.5 %/h, ~3–4 days). Details and method: [BATTERY.md](BATTERY.md) |
 | Hibernate | ❌ | not set up (masked) |
 
 ## Graphics / displays
