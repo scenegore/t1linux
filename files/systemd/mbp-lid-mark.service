@@ -6,5 +6,6 @@ StopWhenUnneeded=yes
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/mbp-lid-guard mark
+ExecStop=/usr/local/sbin/mbp-lid-guard restore
 [Install]
 WantedBy=sleep.target

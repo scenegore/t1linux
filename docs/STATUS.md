@@ -16,6 +16,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | S3 with an external monitor attached | ✅ | Radeon goes direct-complete through S3 (`mbp_dgpu_pm`) |
 | No spurious wake on charger | ✅ | TB root-port wake off (`92-mbp-tb-nowake.rules`), T1 USB wake off before S3 |
 | Lid opened during the ~15-20 s pre-sleep phase | ✅ | `mbp-lid-guard`: lid closed at sleep start but open before the actual suspend -> suspend cancelled, hooks run their wake path. Suspends started with the lid open are never cancelled |
+| Idle / menu sleep with the lid open stays asleep | ✅ | the EC raises a spurious lid event (`_Q20`, GPE 0x6F) a few seconds into S3 with the lid open; `mbp-lid-guard` disarms lid wake for sleeps started with the lid open (keyboard, trackpad, power button still wake it) |
 | Package C-states PC6/PC7 | ✅ | `intel_iommu=on,igfx_off` + ASPM on the TB links; idle ~1.6 W package on AC |
 | PC6/PC7 after S3 | ✅ | after each resume `mbp-tb-refresh.service`: soft TB re-cycle (root ports to D3 first, no power cut; the chips come back from the S3 power cut in a state that blocks PC6, +1.1 W) then `mbp-dgpu kick` (one Radeon runtime resume/suspend; it shares the CPU PEG controller with the TB ports and must cycle after them). ~1 min after wake: PC6 ~25 %, 1.5 W. USB-C ports drop out once for a few seconds |
 | PC6/PC7 right after boot | ✅ | PC6 30-35 %, PC7 ~16 %, 1.2 W from 1 min after boot (verified 2026-12-06); no extra kick needed |
@@ -80,10 +81,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
    but you still wait for the hooks to finish plus their wake path (~25 s).
 3. **`mbp_iecs` `pts`/`sleep` ops** mirror a private 6.19 struct (`tb_cfg_request`).
    Not used by the shipped scripts (only `4cc` is), but must be checked per kernel or removed.
-4. **Timed (RTC) wakes come back after a few seconds** instead of at the alarm (seen
-   2026-12-06, with and without USB-C devices; the alarm then fires while awake). Lid sleeps stay asleep.
-   Wake source not identified yet.
-5. **`mbp-d3cold-off.service`** disables d3cold on every PCI device; narrow it.
-6. **Bluetooth firmware patch** (`brcm/BCM.hcd`) missing: extract from macOS or find a source.
-7. **Hardcoded to MacBookPro13,3 PCI addresses** (00:01.1/00:01.2 TB, 01:00.0 Radeon).
+4. **`mbp-d3cold-off.service`** disables d3cold on every PCI device; narrow it.
+5. **Bluetooth firmware patch** (`brcm/BCM.hcd`) missing: extract from macOS or find a source.
+6. **Hardcoded to MacBookPro13,3 PCI addresses** (00:01.1/00:01.2 TB, 01:00.0 Radeon).
    13,1/13,2 need checking (no Radeon; 13,1 has no T1).

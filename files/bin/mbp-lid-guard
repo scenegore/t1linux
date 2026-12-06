@@ -1,22 +1,36 @@
 #!/bin/bash
-# mbp-lid-guard mark|check : cancel a lid-close suspend if the lid was reopened during the pre-sleep hooks.
-#  mark  (first, before the hooks): remember the lid state at the start of the sleep transaction.
-#  check (last, right before systemd-suspend): lid closed at start but open now -> exit 1. The unit is
-#        RequiredBy=systemd-suspend.service, so systemd cancels the suspend and the hook units run
-#        their wake-up paths. A suspend started with the lid open (menu, idle) is never cancelled.
+# mbp-lid-guard mark|check|restore : lid handling around a suspend.
+#  mark    (first, before the hooks): remember the lid state at the start of the sleep transaction.
+#          Lid open -> disarm lid wake: with the lid open the EC raises a spurious lid event (_Q20)
+#          a few seconds into S3, which woke the machine right away. Keyboard, trackpad and the
+#          power button still wake it.
+#  check   (last, right before systemd-suspend): lid closed at start but open now -> exit 1. The unit
+#          is RequiredBy=systemd-suspend.service, so systemd cancels the suspend and the hook units run
+#          their wake-up paths. A suspend started with the lid open (menu, idle) is never cancelled.
+#          Lid closed now -> lid wake re-armed (so opening the lid wakes it).
+#  restore (after resume, ExecStop of mbp-lid-mark): re-arm lid wake if mark disarmed it.
 # Test: /run/mbp-lid-guard.test makes "mark" record "closed" regardless of the real state.
-M=/run/mbp-lid-guard.start
+M=/run/mbp-lid-guard.start; W=/run/mbp-lid-guard.wakeoff
 lid() { awk '{print $2}' /proc/acpi/button/lid/*/state 2>/dev/null | head -1; }
 log() { echo "mbp-lid-guard: $*"; }
+lidwake() { # on|off; /proc/acpi/wakeup toggles, so only write when the state differs
+  local dev cur; dev=$(awk '$1 ~ /^LID/ {print $1; exit}' /proc/acpi/wakeup); [ -n "$dev" ] || return 0
+  cur=$(awk -v d=$dev '$1==d {print $3}' /proc/acpi/wakeup | tr -d '*')
+  case "$1:$cur" in on:disabled|off:enabled) echo $dev > /proc/acpi/wakeup; log "lid wake $1 ($dev)";; esac
+}
 case "$1" in
   mark)
     s=$(lid); [ -e /run/mbp-lid-guard.test ] && s=closed
-    echo "${s:-unknown}" > $M; log "sleep started, lid ${s:-unknown}" ;;
+    echo "${s:-unknown}" > $M; log "sleep started, lid ${s:-unknown}"
+    [ "$s" = open ] && { lidwake off; touch $W; } ; true ;;
   check)
     start=$(cat $M 2>/dev/null); now=$(lid); rm -f $M
     if [ "$start" = closed ] && [ "$now" = open ]; then
       log "lid reopened during pre-sleep hooks: cancelling the suspend"; exit 1
     fi
+    [ "$now" = closed ] && [ -e $W ] && lidwake on
     log "lid ${start:-?} -> ${now:-?}, suspending" ;;
-  *) echo "usage: $0 mark|check"; exit 2 ;;
+  restore)
+    [ -e $W ] && { lidwake on; rm -f $W; } ; true ;;
+  *) echo "usage: $0 mark|check|restore"; exit 2 ;;
 esac
