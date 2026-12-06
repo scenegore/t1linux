@@ -19,7 +19,7 @@ Touch Bar, Touch ID, audio, Wi-Fi, and battery life that doesn't embarrass anyon
 | `tools/mbp-check` | non-interactive health check (run after install, after updates, after sleep) |
 | `tools/mbp-dump-vbt` | copies this machine's Intel VBT for boots where the firmware starts the Radeon |
 | `install.sh` | installer for the parts this repo owns (draft) |
-| `docs/` | status, install guide, manual test checklist |
+| `docs/` | status, install guide, manual test checklist, battery measurements |
 
 ### Kernel modules
 
