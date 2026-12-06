@@ -1,0 +1,110 @@
+#!/bin/bash
+# mbp-dgpu off|on|probe|status : Radeon handling around S3 and USB-C display hotplug (MacBookPro13,3).
+#
+# off (before S3): never pull a GPU that drives a display (that hung in pci remove and wedged the
+#   suspend, 2026-12-06). External connectors are forced off (mutter drops them), the HDMI-audio
+#   function is removed (its system suspend would wake the GPU), and the GPU must reach runtime
+#   suspend (gmux power off). With mbp_dgpu_pm armed it then stays bound and direct-completes
+#   through S3, so mutter keeps its card. Without mbp_dgpu_pm: old PCI remove/rescan.
+#   If the GPU will not go idle, exit 1: systemd aborts the suspend cleanly (no hang).
+# on (after S3): power the GPU up, re-add HDMI audio, release the forced connectors, then let it idle.
+# probe: a USB-C device appeared. HPD is not seen while the GPU is powered off, so power it up,
+#   give DP alt mode a few seconds, and let it idle again if no display showed up.
+GPU=0000:01:00.0; AUD=0000:01:00.1
+G=/sys/bus/pci/devices/$GPU
+FORCED=/run/mbp-dgpu.forced
+log() { echo "mbp-dgpu: $*"; logger -t mbp-dgpu "$*"; }
+rpm() { cat $G/power/runtime_status 2>/dev/null; }
+wait_rpm() { # $1 = state, $2 = tenths of a second
+  local i; for i in $(seq 1 $2); do [ "$(rpm)" = "$1" ] && return 0; sleep 0.1; done; return 1; }
+ext_conns() { # external connectors of the Radeon (DP/HDMI, not the phantom eDP-2)
+  local c; for c in $G/drm/card*/card*-*; do case ${c##*/} in *-eDP-*) ;; *) [ -e $c/status ] && echo $c;; esac; done; }
+dc_armed() { grep -q "mbp_dgpu_pm" /proc/modules && [ "$(cat /sys/module/mbp_dgpu_pm/parameters/s3_dc 2>/dev/null)" = Y ]; }
+audio_back() {
+  [ -e /sys/bus/pci/devices/$AUD ] && return 0
+  echo 1 > /sys/class/pci_bus/0000:01/rescan
+  local i; for i in $(seq 1 20); do [ -e /sys/bus/pci/devices/$AUD ] && return 0; sleep 0.1; done; return 1; }
+unforce() {
+  local c; [ -s $FORCED ] || { rm -f $FORCED; return; }
+  for c in $(cat $FORCED); do [ -e $c/status ] && echo detect > $c/status && log "released ${c##*/}"; done
+  rm -f $FORCED; }
+
+case "$1" in
+off)
+  [ -e $G ] || { log "already off"; exit 0; }
+  : > $FORCED
+  for c in $(ext_conns); do
+    if [ "$(cat $c/status)" = connected ]; then echo off > $c/status; echo $c >> $FORCED; log "forced ${c##*/} off for sleep"; fi
+  done
+  # idle quickly while preparing for sleep
+  cat $G/power/autosuspend_delay_ms > /run/mbp-dgpu.asd 2>/dev/null; echo 200 > $G/power/autosuspend_delay_ms
+  echo auto > $G/power/control
+  if [ -e /sys/bus/pci/devices/$AUD ]; then
+    echo 1 > /sys/bus/pci/devices/$AUD/remove   # runtime-resumes the GPU (device link) for a moment
+  fi
+  if dc_armed; then
+    if wait_rpm suspended 150; then
+      log "GPU runtime-suspended (gmux off), staying bound through S3 (direct-complete)"; exit 0
+    fi
+    log "ERROR: GPU still $(rpm) after 15s (enabled: $(for c in $G/drm/card*/card*-*; do grep -qx enabled $c/enabled 2>/dev/null && echo -n "${c##*/} "; done)), aborting suspend"
+    audio_back; unforce; echo $(cat /run/mbp-dgpu.asd 2>/dev/null || echo 5000) > $G/power/autosuspend_delay_ms
+    exit 1
+  fi
+  # fallback without mbp_dgpu_pm: PCI remove (only safe once no display is active)
+  if ! wait_rpm suspended 150 && grep -qx enabled $G/drm/card*/card*/enabled 2>/dev/null; then
+    log "ERROR: a Radeon display is still enabled, not removing it; aborting suspend"
+    audio_back; unforce; exit 1
+  fi
+  echo on > $G/power/control; wait_rpm active 100
+  echo 1 > $G/remove
+  log "removed $GPU (fallback, mbp_dgpu_pm not armed)"
+  ;;
+on)
+  if [ ! -e $G ]; then  # fallback path: rescan like before
+    for i in $(seq 1 60); do
+      [ -e /dev/dri/by-path/pci-$GPU-render ] && { log "Radeon back after ${i}x0.25s"; break; }
+      [ ! -e $G ] && [ $((i % 4)) = 1 ] && echo 1 > /sys/class/pci_bus/0000:01/rescan
+      sleep 0.25
+    done
+    [ -e $G ] || { log "ERROR: Radeon did not come back"; exit 1; }
+  fi
+  echo on > $G/power/control
+  wait_rpm active 150 || log "WARNING: GPU $(rpm) after resume request"
+  audio_back || log "WARNING: HDMI audio function did not come back"
+  echo $(cat /run/mbp-dgpu.asd 2>/dev/null || echo 5000) > $G/power/autosuspend_delay_ms
+  unforce
+  sleep 3   # DP alt mode / HPD settle; a connected display keeps the GPU awake by itself
+  echo auto > $G/power/control
+  log "resumed: GPU $(rpm), $(for c in $(ext_conns); do [ "$(cat $c/status)" = connected ] && echo -n "${c##*/} "; done)"
+  ;;
+probe)
+  [ -e $G ] || exit 0
+  [ "$(cat $G/power/control)" = on ] && exit 0   # someone holds it on (sleep handling/manual)
+  [ "$(rpm)" = active ] && exit 0                 # powered: HPD interrupts work
+  exec 9>/run/mbp-dgpu.probe.lock; flock -n 9 || exit 0
+  echo on > $G/power/control; wait_rpm active 150
+  for i in $(seq 1 8); do
+    for c in $(ext_conns); do [ "$(cat $c/status)" = connected ] && { log "probe: ${c##*/} connected"; break 2; }; done
+    sleep 1
+  done
+  echo auto > $G/power/control
+  ;;
+kick)  # 9Z2: one runtime wake/suspend cycle after the TB refresh (mbp-tb-refresh.service). After S3,
+  # once the TB ports on the same CPU PEG controller were re-cycled, package C6/C7 stays blocked until
+  # the Radeon (00:01.0) goes through runtime resume+suspend once more (round 16: PC6 0 -> 14%, PC7 37%).
+  [ -e $G ] || exit 0
+  exec 9>/run/mbp-dgpu.probe.lock; flock -w 30 9 || exit 0   # a running probe (USB-C plug) finishes first
+  for i in $(seq 1 30); do [ "$(cat $G/power/control)" = auto ] && break; sleep 1; done
+  [ "$(cat $G/power/control)" = auto ] || { log "kick: control still $(cat $G/power/control) after 30 s, skipped"; exit 0; }
+  wait_rpm suspended 200 || { log "kick: GPU $(rpm) (in use, e.g. a display), skipped"; exit 0; }
+  echo on > $G/power/control; wait_rpm active 150 || log "kick: WARNING GPU $(rpm)"
+  sleep 3
+  echo auto > $G/power/control
+  wait_rpm suspended 150; log "kick: GPU $(rpm) $(cat $G/power_state)"
+  ;;
+status)
+  [ -e $G ] && echo "present ($(readlink -f $G/driver 2>/dev/null | xargs -r basename)), $(rpm), control $(cat $G/power/control)" || echo absent
+  for c in $(ext_conns); do echo "  ${c##*/}: $(cat $c/status) $(cat $c/enabled)"; done
+  ;;
+*) echo "usage: $0 off|on|probe|kick|status"; exit 2;;
+esac

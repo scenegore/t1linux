@@ -1,0 +1,14 @@
+[Unit]
+Description=MBP13,3: T1 sleep/wake (disarm T1 USB wakeup before S3; SOCW + unpark Touch Bar after resume)
+Before=sleep.target systemd-suspend.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mbp-t1-presleep
+ExecStop=/usr/local/sbin/mbp-t1-wake
+TimeoutStopSec=30
+
+[Install]
+WantedBy=sleep.target

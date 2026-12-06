@@ -1,0 +1,2 @@
+# ASPM L1 on the CPU PEG links to the Thunderbolt chips (unblocks package C6/C7)
+ACTION=="add", SUBSYSTEM=="pci", KERNEL=="0000:04:00.0|0000:7a:00.0", TEST=="/usr/local/sbin/mbp-tb-aspm", RUN+="/usr/local/sbin/mbp-tb-aspm on"

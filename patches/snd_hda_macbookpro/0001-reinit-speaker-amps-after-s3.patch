@@ -1,0 +1,51 @@
+--- a/patch_cirrus/cirrus_apple.h	2026-12-05 23:35:50.591073598 +0100
++++ b/patch_cirrus/cirrus_apple.h	2026-12-05 23:36:11.688373357 +0100
+@@ -1668,6 +1668,40 @@
+         return 0;
+ }
+ 
++static int cs_8409_boot_setup(struct hda_codec *codec);
++
++// Downstream (MBP S3 fix): in S3 the codec loses power and comes back with its
++// generic subsystem id and none of the Apple setup that EFI + cs_8409_boot_setup
++// did at probe, so the speakers stay silent. Detect that (the AFG no longer
++// reports the Apple id we probed with), restore the id, replay the boot setup
++// and force the first-play/first-capture setup to run again.
++// A runtime-PM D3 keeps the codec state, so this is a no-op there.
++static void cs_8409_apple_reinit_after_reset(struct hda_codec *codec)
++{
++        struct cs8409_apple_spec *spec = codec->spec;
++        unsigned int want = codec->core.subsystem_id;
++        unsigned int have = snd_hda_codec_read(codec, codec->core.afg, 0,
++                                               AC_VERB_GET_SUBSYSTEM_ID, 0);
++        int err;
++
++        if (have == want)
++                return;
++        codec_info(codec, "cs8409 apple: codec was reset (ssid 0x%08x, want 0x%08x), replaying boot setup\n",
++                   have, want);
++        snd_hda_codec_write(codec, codec->core.afg, 0, 0x720, want & 0xff);
++        snd_hda_codec_write(codec, codec->core.afg, 0, 0x721, (want >> 8) & 0xff);
++        snd_hda_codec_write(codec, codec->core.afg, 0, 0x722, (want >> 16) & 0xff);
++        snd_hda_codec_write(codec, codec->core.afg, 0, 0x723, (want >> 24) & 0xff);
++        err = cs_8409_boot_setup(codec);
++        if (err < 0)
++                codec_warn(codec, "cs8409 apple: boot setup after reset failed %d\n", err);
++        spec->headset_phase = 2;
++        spec->play_init = 0;
++        spec->capture_init = 0;
++        spec->play_init_count = 0;
++        spec->capture_init_count = 0;
++}
++
+ static int cs_8409_apple_resume(struct hda_codec *codec)
+ {
+         myprintk("snd_hda_intel: cs_8409_apple_resume\n");
+@@ -1684,6 +1718,7 @@
+         myprintk("snd_hda_intel: cs_8409_apple_resume codec_suspended %d\n", spec->codec_suspended);
+         // code copied from default resume ops
+         snd_hda_codec_init(codec);       
++        cs_8409_apple_reinit_after_reset(codec);
+ 	snd_hda_regmap_sync(codec);
+         spec->codec_suspended = 0;
+         //spec->subcodec_suspended = 0;

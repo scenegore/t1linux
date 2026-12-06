@@ -1,0 +1,86 @@
+#!/bin/bash
+# install.sh - install the MacBookPro13,x fixes from this repo onto Fedora.
+#
+# STATUS: DRAFT. Every file it installs is the one running on the reference machine
+# (MacBookPro13,3, Fedora 44, kernel 6.19.10), but this script itself has NOT been run on
+# a clean install yet. Read it first. Steps that touch EFI, external projects (t1bridge,
+# snd_hda_macbookpro, Wi-Fi NVRAM) are NOT automated: see docs/INSTALL.md.
+#
+#   sudo ./install.sh            install everything below
+#   sudo ./install.sh --dry-run  print what would be done
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+dry=0; [ "${1:-}" = --dry-run ] && dry=1
+run() { echo "+ $*"; [ $dry = 1 ] || "$@"; }
+die() { echo "error: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "run as root"
+model=$(cat /sys/class/dmi/id/product_name)
+case "$model" in
+    MacBookPro13,3) ;;
+    MacBookPro13,*) echo "warning: $model has no Radeon; dGPU parts will be skipped" ;;
+    *) die "this repo targets MacBookPro13,x (found: $model)" ;;
+esac
+grep -q '^ID=fedora' /etc/os-release || echo "warning: only tested on Fedora"
+kver=$(uname -r)
+has_dgpu=0; [ -e /sys/bus/pci/devices/0000:01:00.0 ] && has_dgpu=1
+
+# --- 1. out-of-tree kernel modules ----------------------------------------------------
+# NOTE: built for the RUNNING kernel only. After a kernel update they must be rebuilt
+# (TODO: kernel-install plugin). Do not install dkms just for this: on Fedora it pulls
+# kernel-devel-matched, which drags in a newer kernel-core.
+[ -d /usr/src/kernels/$kver ] || die "missing kernel-devel for $kver (dnf install kernel-devel-$kver)"
+mods="mbp_gmux_igd mbp_iecs mbp_tbpwr"
+[ $has_dgpu = 1 ] && mods="$mods mbp_baco mbp_dgpu_pm"
+for m in $mods; do
+    run make -C /usr/src/kernels/$kver M="$here/modules/$m" modules
+    run install -D -m 0644 "$here/modules/$m/$m.ko" /lib/modules/$kver/extra/$m.ko
+done
+run depmod -a "$kver"
+
+# --- 2. helper scripts, units, rules, configs -------------------------------------------
+for f in "$here"/files/bin/*; do run install -D -m 0755 "$f" /usr/local/sbin/$(basename "$f"); done
+for f in "$here"/files/systemd/*.service; do run install -D -m 0644 "$f" /etc/systemd/system/$(basename "$f"); done
+for f in "$here"/files/systemd/mbp-tb-sleep.service.d/*.conf; do   # timeout + post-resume refresh
+    run install -D -m 0644 "$f" /etc/systemd/system/mbp-tb-sleep.service.d/$(basename "$f"); done
+run install -D -m 0755 "$here"/files/system-sleep/mbp-suspend-stamp /usr/lib/systemd/system-sleep/mbp-suspend-stamp
+for f in "$here"/files/udev/*.rules; do
+    case $(basename "$f") in 39-usbmuxd.rules) continue ;; esac   # only with t1bridge, see docs
+    run install -D -m 0644 "$f" /etc/udev/rules.d/$(basename "$f")
+done
+for f in "$here"/files/modprobe.d/*.conf; do
+    case $(basename "$f") in t1bridge.conf) continue ;; esac      # installed with t1bridge
+    run install -D -m 0644 "$f" /etc/modprobe.d/$(basename "$f")
+done
+for f in "$here"/files/dracut.conf.d/*.conf; do
+    case $(basename "$f") in 91-t1bridge.conf) continue ;; esac
+    run install -D -m 0644 "$f" /etc/dracut.conf.d/$(basename "$f")
+done
+
+# --- 3. VBT for boots where the firmware starts the Radeon --------------------------------
+if [ $has_dgpu = 1 ]; then
+    if [ -e /usr/lib/firmware/i915/mbp13-vbt.bin ]; then echo "VBT already present"
+    else run "$here"/tools/mbp-dump-vbt /usr/lib/firmware/i915/mbp13-vbt.bin \
+        || echo "warning: VBT dump failed; boot once without an external monitor and run tools/mbp-dump-vbt"; fi
+fi
+
+# --- 4. kernel command line ---------------------------------------------------------------
+args="intel_iommu=on,igfx_off"
+[ $has_dgpu = 1 ] && args="$args mbp_baco.enable=1 mbp_baco.px=1"
+run grubby --update-kernel=/boot/vmlinuz-$kver --remove-args="intel_iommu=on" --args="$args"
+
+# --- 5. enable, rebuild initramfs ----------------------------------------------------------
+run systemctl daemon-reload
+units="mbp-tb-sleep.service mbp-d3cold-off.service mbp-lid-mark.service mbp-lid-guard.service"
+# mbp-tb-refresh.service is not enabled: mbp-tb-sleep starts it after each resume (95-refresh.conf)
+[ $has_dgpu = 1 ] && units="$units mbp-dgpu-sleep.service"
+systemctl cat t1-touchbar-hw.service >/dev/null 2>&1 && units="$units mbp-t1-sleep.service"
+run systemctl enable $units
+run udevadm control --reload
+run dracut -f /boot/initramfs-$kver.img "$kver"
+
+echo
+echo "Done. Remaining manual steps (docs/INSTALL.md): rEFInd + gpu-power-prefs (Intel panel at"
+echo "boot), Wi-Fi NVRAM, snd_hda_macbookpro + its S3 patch, t1bridge + its patches. Then reboot"
+echo "and run: sudo tools/mbp-check --power"

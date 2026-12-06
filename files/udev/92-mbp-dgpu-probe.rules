@@ -1,0 +1,4 @@
+# A device on a USB-C port (PCH xHCI ports wired to the TB connectors, or a Thunderbolt xHCI):
+# the Radeon cannot see DP hotplug while gmux has it powered off, so let mbp-dgpu probe for a display.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="1-5|1-11|1-2|1-7|2-3", TAG+="systemd", ENV{SYSTEMD_WANTS}+="mbp-dgpu-probe.service"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", DEVPATH=="/devices/pci0000:00/0000:00:01.[12]/*", KERNEL=="[0-9]*-[0-9]*", KERNEL!="*.*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="mbp-dgpu-probe.service"

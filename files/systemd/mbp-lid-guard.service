@@ -1,0 +1,13 @@
+[Unit]
+Description=MBP13,3: cancel a lid-close suspend if the lid was reopened during the pre-sleep hooks
+After=mbp-lid-mark.service mbp-tb-sleep.service mbp-dgpu-sleep.service mbp-t1-sleep.service mbp-tb-aspm-sleep.service
+Before=sleep.target systemd-suspend.service
+OnFailure=mbp-lid-guard-reset.service
+StopWhenUnneeded=yes
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mbp-lid-guard check
+[Install]
+WantedBy=sleep.target
+RequiredBy=systemd-suspend.service

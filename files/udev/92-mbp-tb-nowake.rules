@@ -1,0 +1,2 @@
+# MBP13,3: no system wake from the Thunderbolt root ports (spurious S3 wakes with a charger attached)
+ACTION=="add|change", SUBSYSTEM=="pci", KERNEL=="0000:00:01.1|0000:00:01.2", ATTR{power/wakeup}="disabled"

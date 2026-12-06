@@ -1,0 +1,7 @@
+[Unit]
+Description=MBP13,3: disable PCI d3cold (reliable S3 wake)
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for d in /sys/bus/pci/devices/*/d3cold_allowed; do echo 0 > "$d"; done'
+[Install]
+WantedBy=multi-user.target

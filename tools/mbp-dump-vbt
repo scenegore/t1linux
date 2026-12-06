@@ -1,0 +1,30 @@
+#!/bin/bash
+# mbp-dump-vbt: save this machine's Intel VBT so i915 can use it on boots where the
+# firmware starts the Radeon instead of the Intel GPU (external monitor attached at
+# power-on). On those boots the Intel GOP never runs, the OpRegion has no VBT, and
+# i915 registers no eDP port, so the internal panel stays black.
+#
+# Run once as root on a NORMAL boot (no external monitor attached at power-on).
+# The VBT is copied from the running i915, not shipped with this repo.
+#   mbp-dump-vbt [output]   default: /usr/lib/firmware/i915/mbp13-vbt.bin
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+out=${1:-/usr/lib/firmware/i915/mbp13-vbt.bin}
+src=/sys/kernel/debug/dri/0000:00:02.0/i915_vbt
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+[ -r "$src" ] || { echo "no $src (is i915 loaded?)" >&2; exit 1; }
+tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+cat "$src" > "$tmp"
+python3 -I - "$tmp" "$out" <<'PY'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+if b[:4] != b'$VBT':
+    sys.exit("no VBT signature: boot once WITHOUT an external monitor attached and retry")
+ver, hdr, size = struct.unpack_from('<HHH', b, 20)
+if not (hdr <= size <= len(b)):
+    sys.exit(f"bad VBT header (hdr {hdr}, size {size}, have {len(b)})")
+import os
+os.makedirs(os.path.dirname(sys.argv[2]), exist_ok=True)
+open(sys.argv[2], 'wb').write(b[:size])
+print(f"VBT version {ver}, {size} bytes -> {sys.argv[2]}")
+PY

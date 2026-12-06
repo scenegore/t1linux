@@ -1,0 +1,1136 @@
+
+--- a/crates/t1-daemons/src/auth_lifecycle.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-daemons/src/auth_lifecycle.rs	2026-12-05 23:51:03.454178768 +0100
+@@ -31,6 +31,16 @@
+     ///
+     /// Returns a redaction-safe recovery failure.
+     fn start_relay(&mut self) -> Result<(), Self::Error>;
++
++    /// Downstream (MBP Touch ID latency): queues the relay restart without
++    /// waiting for it to become ready. Defaults to [`Self::start_relay`].
++    ///
++    /// # Errors
++    ///
++    /// Returns a redaction-safe recovery failure.
++    fn start_relay_no_wait(&mut self) -> Result<(), Self::Error> {
++        self.start_relay()
++    }
+ }
+ 
+ /// Stage of a caller-owned authentication lifecycle failure.
+@@ -119,15 +129,27 @@
+     Runtime: AuthenticationRelayRuntime,
+     Operation: FnOnce(&mut Runtime) -> Result<Success, OperationError>,
+ {
+-    let relay_active =
+-        runtime
+-            .relay_is_active()
+-            .map_err(|error| AuthenticationLifecycleError::Runtime {
+-                stage: AuthenticationLifecycleStage::RelayHealth,
+-                error,
+-            })?;
+-    if !relay_active {
+-        return Err(AuthenticationLifecycleError::RelayInactive);
++    // Downstream (MBP S3): the relay dies when the T1 drops power in suspend,
++    // and the lock screen asks for a match while systemd's restart timer is
++    // still pending (the unit then reports "activating", which the health
++    // query treats as unknown). Instead of failing at once, start the relay
++    // and wait for it (bounded by the runtime's timeout). If that start fails
++    // the original health result is reported, so a broken relay still fails.
++    match runtime.relay_is_active() {
++        Ok(true) => {}
++        Ok(false) => {
++            if runtime.start_relay().is_err() {
++                return Err(AuthenticationLifecycleError::RelayInactive);
++            }
++        }
++        Err(error) => {
++            if runtime.start_relay().is_err() {
++                return Err(AuthenticationLifecycleError::Runtime {
++                    stage: AuthenticationLifecycleStage::RelayHealth,
++                    error,
++                });
++            }
++        }
+     }
+ 
+     let primary = catch_unwind(AssertUnwindSafe(|| match runtime.stop_relay() {
+@@ -138,7 +160,19 @@
+         }),
+     }));
+ 
+-    let recovery = catch_unwind(AssertUnwindSafe(|| runtime.start_relay()));
++    // Downstream (MBP Touch ID latency): after a successful operation, queue
++    // the relay restart instead of waiting ~1.5s for it to become ready
++    // before the match is reported. A later authentication that finds the
++    // relay still starting waits for it via the start path above. Failure
++    // paths keep the blocking, verified restart.
++    let succeeded = matches!(primary, Ok(Ok(_)));
++    let recovery = catch_unwind(AssertUnwindSafe(|| {
++        if succeeded {
++            runtime.start_relay_no_wait()
++        } else {
++            runtime.start_relay()
++        }
++    }));
+     match recovery {
+         Err(payload) => resume_unwind(payload),
+         Ok(Err(error)) => Err(AuthenticationLifecycleError::Runtime {
+@@ -201,6 +235,34 @@
+             self.calls.push("relay-start");
+             self.restart
+         }
++
++        fn start_relay_no_wait(&mut self) -> Result<(), Self::Error> {
++            self.calls.push("relay-start-no-wait");
++            self.restart
++        }
++    }
++
++    #[test]
++    fn success_queues_relay_restart_without_waiting() {
++        let mut runtime = FakeRuntime::healthy();
++        let result = with_authentication_relay_handoff(&mut runtime, |_| {
++            Ok::<_, OperationFailure>(7)
++        });
++        assert!(matches!(result, Ok(7)));
++        assert_eq!(
++            runtime.calls,
++            ["relay-health", "relay-stop", "relay-start-no-wait"]
++        );
++    }
++
++    #[test]
++    fn failure_keeps_blocking_relay_restart() {
++        let mut runtime = FakeRuntime::healthy();
++        let result = with_authentication_relay_handoff(&mut runtime, |_| {
++            Err::<(), _>(OperationFailure)
++        });
++        assert!(matches!(result, Err(AuthenticationLifecycleError::Operation(_))));
++        assert_eq!(runtime.calls, ["relay-health", "relay-stop", "relay-start"]);
+     }
+ 
+     #[test]
+@@ -218,7 +280,7 @@
+                 "relay-health",
+                 "relay-stop",
+                 "prepared-keybag-operation",
+-                "relay-start",
++                "relay-start-no-wait",
+             ]
+         );
+     }
+@@ -242,22 +304,46 @@
+     fn inactive_or_uncheckable_relay_stops_before_handoff() {
+         let mut runtime = FakeRuntime::healthy();
+         runtime.relay_active = Ok(false);
++        runtime.restart = Err(RuntimeFailure::Restart);
+         assert!(matches!(
+             with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
+             Err(AuthenticationLifecycleError::RelayInactive)
+         ));
+-        assert_eq!(runtime.calls, ["relay-health"]);
++        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
++
++        let mut runtime = FakeRuntime::healthy();
++        runtime.relay_active = Ok(false);
++        assert!(matches!(
++            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
++            Ok(())
++        ));
++        assert_eq!(
++            runtime.calls,
++            ["relay-health", "relay-start", "relay-stop", "relay-start-no-wait"]
++        );
+ 
+         let mut runtime = FakeRuntime::healthy();
+         runtime.relay_active = Err(RuntimeFailure::Health);
++        runtime.restart = Err(RuntimeFailure::Restart);
+         assert!(matches!(
+             with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
+             Err(AuthenticationLifecycleError::Runtime {
+                 stage: AuthenticationLifecycleStage::RelayHealth,
+-                ..
++                error: RuntimeFailure::Health,
+             })
+         ));
+-        assert_eq!(runtime.calls, ["relay-health"]);
++        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
++
++        let mut runtime = FakeRuntime::healthy();
++        runtime.relay_active = Err(RuntimeFailure::Health);
++        assert!(matches!(
++            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
++            Ok(())
++        ));
++        assert_eq!(
++            runtime.calls,
++            ["relay-health", "relay-start", "relay-stop", "relay-start-no-wait"]
++        );
+     }
+ 
+     #[test]
+@@ -272,7 +358,7 @@
+                     ..
+                 })
+             ));
+-            assert_eq!(runtime.calls.last(), Some(&"relay-start"));
++            assert!(runtime.calls.last().unwrap().starts_with("relay-start"));
+         }
+     }
+ 
+
+--- a/crates/t1-daemons/src/keybag_relay.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-daemons/src/keybag_relay.rs	2026-12-05 23:50:26.524415320 +0100
+@@ -15,6 +15,7 @@
+ 
+ const IS_ACTIVE_ARGS: &[&str] = &["is-active", RELAY_UNIT];
+ const START_ARGS: &[&str] = &["start", RELAY_UNIT];
++const START_NO_BLOCK_ARGS: &[&str] = &["start", "--no-block", RELAY_UNIT];
+ const STOP_ARGS: &[&str] = &["stop", RELAY_UNIT];
+ 
+ /// Static, redacted keybag-relay control failure.
+@@ -80,6 +81,10 @@
+     fn start(&mut self) -> Result<(), Self::Error> {
+         self.control.transition(ServiceAction::Start)
+     }
++
++    fn start_no_wait(&mut self) -> Result<(), Self::Error> {
++        self.control.queue_start()
++    }
+ }
+ 
+ struct RelayControl<Runner> {
+@@ -114,6 +119,18 @@
+         Ok(())
+     }
+ 
++    /// Queues a start job without waiting for readiness or verifying state.
++    fn queue_start(&mut self) -> Result<(), KeybagRelayError> {
++        let deadline = self.deadline()?;
++        let result = self
++            .runner
++            .run(ServiceAction::StartNoBlock.invocation(), deadline)?;
++        if !result.exit.success() {
++            return Err(KeybagRelayError::UnexpectedExit);
++        }
++        Ok(())
++    }
++
+     fn query(&mut self, deadline: Instant) -> Result<ServiceState, KeybagRelayError> {
+         let result = self
+             .runner
+@@ -147,6 +164,10 @@
+     fn start(&mut self) -> Result<(), Self::Error> {
+         self.transition(ServiceAction::Start)
+     }
++
++    fn start_no_wait(&mut self) -> Result<(), Self::Error> {
++        self.queue_start()
++    }
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -160,6 +181,7 @@
+ enum ServiceAction {
+     Query,
+     Start,
++    StartNoBlock,
+     Stop,
+ }
+ 
+@@ -168,6 +190,7 @@
+         let args = match self {
+             Self::Query => IS_ACTIVE_ARGS,
+             Self::Start => START_ARGS,
++            Self::StartNoBlock => START_NO_BLOCK_ARGS,
+             Self::Stop => STOP_ARGS,
+         };
+         CommandInvocation {
+@@ -178,7 +201,7 @@
+             stdin: StdioPolicy::Null,
+             stdout: match self {
+                 Self::Query => StdioPolicy::Capture,
+-                Self::Start | Self::Stop => StdioPolicy::Null,
++                Self::Start | Self::StartNoBlock | Self::Stop => StdioPolicy::Null,
+             },
+             stderr: StdioPolicy::Null,
+         }
+@@ -186,7 +209,7 @@
+ 
+     const fn expected_state(self) -> ServiceState {
+         match self {
+-            Self::Start => ServiceState::Active,
++            Self::Start | Self::StartNoBlock => ServiceState::Active,
+             Self::Stop | Self::Query => ServiceState::Inactive,
+         }
+     }
+
+--- a/crates/t1-daemons/src/sep_lifecycle.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-daemons/src/sep_lifecycle.rs	2026-12-05 23:50:26.519354706 +0100
+@@ -36,6 +36,16 @@
+     ///
+     /// Returns a redaction-safe control-plane failure.
+     fn start(&mut self) -> Result<(), Self::Error>;
++
++    /// Downstream (MBP Touch ID latency): queues a relay start without
++    /// waiting for readiness. Defaults to the blocking [`Self::start`].
++    ///
++    /// # Errors
++    ///
++    /// Returns a redaction-safe control-plane failure.
++    fn start_no_wait(&mut self) -> Result<(), Self::Error> {
++        self.start()
++    }
+ }
+ 
+ /// Native SEP/keybag/ACM enrollment lease used after relay handoff.
+@@ -120,6 +130,10 @@
+     fn start_relay(&mut self) -> Result<(), Self::Error> {
+         self.start()
+     }
++
++    fn start_relay_no_wait(&mut self) -> Result<(), Self::Error> {
++        self.start_no_wait()
++    }
+ }
+ 
+ /// Creates the protected `T1Bridge` keybag only when it is absent.
+
+--- a/crates/t1-platform/src/touchbar_io.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-platform/src/touchbar_io.rs	2026-12-05 22:48:54.992341518 +0100
+@@ -339,6 +339,13 @@
+     F10,
+     F11,
+     F12,
++    VolumeDown,
++    VolumeUp,
++    Mute,
++    BrightnessDown,
++    BrightnessUp,
++    KbdIllumDown,
++    KbdIllumUp,
+ }
+ 
+ /// Exclusive ownership of the focused Escape/F1-F12 virtual keyboard.
+
+--- a/crates/t1-touchbar/src/builtin_renderer/tests/display_power.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar/src/builtin_renderer/tests/display_power.rs	2026-12-06 00:00:23.058553587 +0100
+@@ -12,6 +12,7 @@
+         volume: None,
+         muted: false,
+         display_off: true,
++        idle: None,
+     };
+     session.set_desktop_state(off).expect("apply display off");
+     assert!(session.display_off);
+@@ -32,6 +33,7 @@
+ 
+     let on = DesktopState {
+         display_off: false,
++        idle: None,
+         ..off
+     };
+     session.dirty = false;
+@@ -58,6 +60,7 @@
+         volume: Some(50),
+         muted: false,
+         display_off: true,
++        idle: None,
+     };
+     session
+         .set_desktop_state(state)
+@@ -73,6 +76,7 @@
+     DesktopState {
+         capabilities: DesktopCapabilities::DISPLAY_POWER,
+         display_off: true,
++        idle: None,
+         ..DesktopState::default()
+     }
+ }
+@@ -124,9 +128,10 @@
+         Some(dimensions()),
+     )
+     .unwrap();
++    // Downstream: brightness buttons send the BrightnessDown media key.
+     assert!(matches!(
+-        request.message,
+-        ClientMessage::StepDisplayBrightness(WireStepDirection::Down)
++        &request.message,
++        ClientMessage::TapKeys(keys) if keys.keys == [KeyCode::BrightnessDown]
+     ));
+ 
+     session.set_desktop_state(off_state()).unwrap();
+@@ -168,8 +173,8 @@
+     )
+     .unwrap();
+     assert!(matches!(
+-        request.message,
+-        ClientMessage::StepDisplayBrightness(WireStepDirection::Down)
++        &request.message,
++        ClientMessage::TapKeys(keys) if keys.keys == [KeyCode::BrightnessDown]
+     ));
+ }
+ 
+
+--- a/crates/t1-touchbar/src/builtin_renderer/tests/idle_dim.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/crates/t1-touchbar/src/builtin_renderer/tests/idle_dim.rs	2026-12-06 00:00:47.588207553 +0100
+@@ -0,0 +1,79 @@
++use super::*;
++
++fn idle_state(idle_secs: u64) -> DesktopState {
++    DesktopState {
++        capabilities: DesktopCapabilities::IDLE,
++        idle: Some(Duration::from_secs(idle_secs)),
++        ..DesktopState::default()
++    }
++}
++
++fn at(session: &mut RendererSession, secs: u64) {
++    session.now = Duration::from_secs(secs);
++    session.update_idle_level();
++}
++
++#[test]
++fn idle_desktop_dims_then_darkens_the_panel_without_relayout() {
++    let mut session = session();
++    session.render().expect("render stock frame");
++    let stock = session.frame.as_mut_slice().to_vec();
++
++    session.set_desktop_state(idle_state(0)).expect("enable idle policy");
++    assert_eq!(session.desktop_state.idle, None);
++    let layout = session.desktop_state;
++
++    at(&mut session, 61);
++    assert_eq!(session.idle_level, IdleLevel::Dim);
++    session.render().expect("render dimmed frame");
++    let dimmed = session.frame.as_mut_slice().to_vec();
++    assert_ne!(dimmed, stock);
++    assert!(dimmed.iter().zip(&stock).all(|(dim, lit)| dim <= lit));
++
++    at(&mut session, 76);
++    assert!(session.panel_dark());
++    session.render().expect("render dark frame");
++    assert!(session.frame.as_mut_slice().iter().all(|byte| *byte == 0));
++
++    session.set_desktop_state(idle_state(0)).expect("desktop input");
++    assert_eq!(session.idle_level, IdleLevel::Active);
++    assert_eq!(session.desktop_state, layout);
++    session.render().expect("render restored frame");
++    assert_eq!(session.frame.as_mut_slice(), stock);
++}
++
++#[test]
++fn a_waking_touch_only_wakes_and_a_dimmed_touch_acts() {
++    let mut session = session();
++    session.set_desktop_state(idle_state(0)).expect("enable idle policy");
++    at(&mut session, 80);
++    assert!(session.panel_dark());
++
++    let outcome = session
++        .observe_input(input(1, false, vec![contact(1, 5, 10)]))
++        .expect("waking contact");
++    assert!(outcome.actions.is_empty());
++    assert_eq!(session.input.pressed(), None);
++    assert_eq!(session.idle_level, IdleLevel::Active);
++    session
++        .observe_input(input(2, false, Vec::new()))
++        .expect("release waking contact");
++
++    at(&mut session, 141);
++    assert_eq!(session.idle_level, IdleLevel::Dim);
++    session
++        .observe_input(input(3, false, vec![contact(1, 5, 10)]))
++        .expect("contact on dimmed panel");
++    assert_eq!(session.input.pressed(), Some(StockAction::Escape));
++    assert_eq!(session.idle_level, IdleLevel::Active);
++}
++
++#[test]
++fn no_idle_source_never_dims() {
++    let mut session = session();
++    session
++        .set_desktop_state(DesktopState::default())
++        .expect("provider without idle");
++    at(&mut session, 10_000);
++    assert_eq!(session.idle_level, IdleLevel::Active);
++}
+
+--- a/crates/t1-touchbar/src/builtin_renderer.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-06 00:00:47.590197789 +0100
+@@ -21,6 +21,7 @@
+ use crate::desktop_provider::{DesktopAction, DesktopCapabilities, DesktopProvider, DesktopState};
+ use crate::framebuffer::Xrgb8888Frame;
+ use crate::gesture::{DisplayContact, GestureEngine, GestureSettings};
++use crate::idle_dim::{IdleLevel, IdlePolicy};
+ use crate::overlay_state::{OverlayState, OverlayWatcher};
+ use crate::stock_slice::{
+     FunctionKey, StepDirection, StockAction, StockBar, StockCapabilities, StockLevels,
+@@ -38,6 +39,8 @@
+ const VOLUME_STEP_PERCENT: u8 = 6;
+ const HOLD_REPEAT_DELAY: Duration = Duration::from_millis(350);
+ const HOLD_REPEAT_INTERVAL: Duration = Duration::from_millis(90);
++/// Downstream: black overlay opacity while the idle panel is dimmed.
++const IDLE_DIM_ALPHA: u8 = 160;
+ const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(150);
+ const ENROLLMENT_PROGRESS_DURATION: Duration = Duration::from_millis(220);
+ 
+@@ -338,6 +341,8 @@
+     desktop_state: DesktopState,
+     pending_desktop_state: Option<DesktopState>,
+     display_off: bool,
++    idle: IdlePolicy,
++    idle_level: IdleLevel,
+     levels: StockLevels,
+     touch_id: TouchIdOverlay,
+     overlay_state: Option<OverlayState>,
+@@ -389,6 +394,8 @@
+             desktop_state: DesktopState::default(),
+             pending_desktop_state: None,
+             display_off: false,
++            idle: IdlePolicy::default(),
++            idle_level: IdleLevel::Active,
+             levels: StockLevels::default(),
+             touch_id,
+             overlay_state: None,
+@@ -572,6 +579,15 @@
+         &mut self,
+         mut frame: WireInputFrame,
+     ) -> Result<InputOutcome, BuiltinRendererError> {
++        // Downstream: a contact counts as activity; one that wakes an idle-dark
++        // panel only wakes it and must end before a gesture can begin.
++        if frame.contacts.iter().any(|contact| contact.tip) {
++            self.idle.note_activity(self.now);
++            if self.idle_level == IdleLevel::Off && !self.display_off {
++                self.input.wait_for_touch_release = true;
++            }
++            self.update_idle_level();
++        }
+         if self.display_off || self.input.wait_for_touch_release {
+             self.input.wait_for_touch_release = frame.contacts.iter().any(|contact| contact.tip);
+             frame.contacts.clear();
+@@ -741,7 +757,7 @@
+     }
+ 
+     fn render(&mut self) -> Result<(), BuiltinRendererError> {
+-        if self.display_off {
++        if self.panel_dark() {
+             self.frame.as_mut_slice().fill(0);
+             return Ok(());
+         }
+@@ -785,7 +801,45 @@
+                     .then_some(self.enrollment_progress_visual),
+                 self.overlay_opacity,
+             )
+-            .map_err(|_| BuiltinRendererError::Frame)
++            .map_err(|_| BuiltinRendererError::Frame)?;
++        if self.idle_level == IdleLevel::Dim {
++            frame
++                .blend_rectangle(
++                    crate::framebuffer::Rectangle {
++                        x: 0,
++                        y: 0,
++                        width: self.dimensions.width(),
++                        height: self.dimensions.height(),
++                    },
++                    crate::framebuffer::Rgb {
++                        red: 0,
++                        green: 0,
++                        blue: 0,
++                    },
++                    IDLE_DIM_ALPHA,
++                )
++                .map_err(|_| BuiltinRendererError::Frame)?;
++        }
++        Ok(())
++    }
++
++    /// True while the panel shows nothing: desktop display off or idle off.
++    fn panel_dark(&self) -> bool {
++        self.display_off || self.idle_level == IdleLevel::Off
++    }
++
++    /// Downstream: applies the inactivity level, redrawing on change and
++    /// dropping touches when the panel goes dark.
++    fn update_idle_level(&mut self) {
++        let level = self.idle.level(self.now);
++        if level == self.idle_level {
++            return;
++        }
++        self.idle_level = level;
++        if level == IdleLevel::Off {
++            self.input.cancel_touches();
++        }
++        self.dirty = true;
+     }
+ 
+     fn set_overlay(&mut self, state: Option<OverlayState>, progress: Option<u8>) {
+@@ -830,9 +884,14 @@
+         provider: Option<&DesktopProvider>,
+     ) -> Result<(), BuiltinRendererError> {
+         self.now = now;
++        // Downstream: a Touch ID prompt or a held touch keeps the panel lit.
++        if self.overlay_state.is_some() || !self.input.is_idle() {
++            self.idle.note_activity(now);
++        }
++        self.update_idle_level();
+         self.advance_overlay_fade(now);
+         self.advance_enrollment_progress(now);
+-        if !self.display_off
++        if !self.panel_dark()
+             && !self.input.wait_for_touch_release
+             && let Some(action) = self.input.take_repeat(now)
+         {
+@@ -889,6 +948,11 @@
+     }
+ 
+     fn set_desktop_state(&mut self, state: DesktopState) -> Result<(), BuiltinRendererError> {
++        // Downstream: idle time feeds the inactivity policy only; it changes on
++        // every poll and must not count as a layout change.
++        self.idle.note_desktop_idle(self.now, state.idle);
++        self.update_idle_level();
++        let state = DesktopState { idle: None, ..state };
+         // Display power follows the desktop immediately, even under an active
+         // touch: a dark panel must not keep showing controls.
+         if self.display_off != state.display_off {
+@@ -1224,11 +1288,16 @@
+         StockAction::Function(FunctionKey::F10) => KeyCode::F10,
+         StockAction::Function(FunctionKey::F11) => KeyCode::F11,
+         StockAction::Function(FunctionKey::F12) => KeyCode::F12,
+-        StockAction::StepDisplayBrightness(_)
+-        | StockAction::StepKeyboardBacklight(_)
+-        | StockAction::ToggleMute
+-        | StockAction::StepVolume(_)
+-        | StockAction::MediaPrevious
++        // Downstream (MBP13,3 Fedora): send real media keys so the desktop handles them and
++        // shows its own level OSD (GNOME refuses ShowOSD from other clients).
++        StockAction::StepVolume(StepDirection::Down) => KeyCode::VolumeDown,
++        StockAction::StepVolume(StepDirection::Up) => KeyCode::VolumeUp,
++        StockAction::ToggleMute => KeyCode::Mute,
++        StockAction::StepDisplayBrightness(StepDirection::Down) => KeyCode::BrightnessDown,
++        StockAction::StepDisplayBrightness(StepDirection::Up) => KeyCode::BrightnessUp,
++        StockAction::StepKeyboardBacklight(StepDirection::Down) => KeyCode::KbdIllumDown,
++        StockAction::StepKeyboardBacklight(StepDirection::Up) => KeyCode::KbdIllumUp,
++        StockAction::MediaPrevious
+         | StockAction::MediaPlayPause
+         | StockAction::MediaNext => return None,
+     })
+@@ -1240,6 +1309,7 @@
+     use std::os::unix::net::UnixStream;
+ 
+     mod display_power;
++    mod idle_dim;
+ 
+     fn dimensions() -> DisplayDimensions {
+         DisplayDimensions::new(130, 20).expect("valid synthetic dimensions")
+@@ -1411,6 +1481,7 @@
+             volume: Some(61),
+             muted: true,
+             display_off: false,
++            idle: None,
+         };
+         session
+             .set_desktop_state(state)
+@@ -1454,6 +1525,7 @@
+             volume: Some(42),
+             muted: false,
+             display_off: false,
++            idle: None,
+         };
+         session
+             .set_desktop_state(state)
+@@ -1484,6 +1556,7 @@
+             volume: Some(50),
+             muted: false,
+             display_off: false,
++            idle: None,
+         };
+         session
+             .set_desktop_state(state)
+
+--- a/crates/t1-touchbar/src/desktop_provider.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar/src/desktop_provider.rs	2026-12-06 00:00:58.409389987 +0100
+@@ -36,11 +36,14 @@
+     pub const NOTIFICATION: Self = Self(4);
+     pub const LEVEL_FEEDBACK: Self = Self(8);
+     pub const DISPLAY_POWER: Self = Self(16);
++    /// Downstream: desktop input idle time in milliseconds.
++    pub const IDLE: Self = Self(32);
+     const ALL: u8 = Self::AUDIO.0
+         | Self::MEDIA.0
+         | Self::NOTIFICATION.0
+         | Self::LEVEL_FEEDBACK.0
+-        | Self::DISPLAY_POWER.0;
++        | Self::DISPLAY_POWER.0
++        | Self::IDLE.0;
+ 
+     #[must_use]
+     pub const fn contains(self, capability: Self) -> bool {
+@@ -64,6 +67,9 @@
+     /// True only while a provider advertising display power reports the
+     /// desktop display off. An absent or failed provider never blanks.
+     pub display_off: bool,
++    /// Desktop input idle time at sampling, present exactly when the
++    /// provider advertises [`DesktopCapabilities::IDLE`].
++    pub idle: Option<Duration>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -440,21 +446,19 @@
+ fn parse_status(output: &[u8]) -> Result<DesktopState, DesktopProviderError> {
+     let text = std::str::from_utf8(output).map_err(|_| DesktopProviderError::Status)?;
+     let fields: Vec<_> = text.split_ascii_whitespace().collect();
+-    let (magic, version, capability_field, volume_field, muted_field, display_field) =
+-        match fields.as_slice() {
+-            [magic, version, capabilities, volume, muted] => {
+-                (*magic, *version, *capabilities, *volume, *muted, None)
+-            }
+-            [magic, version, capabilities, volume, muted, display] => (
+-                *magic,
+-                *version,
+-                *capabilities,
+-                *volume,
+-                *muted,
+-                Some(*display),
+-            ),
+-            _ => return Err(DesktopProviderError::Status),
+-        };
++    let [magic, version, capability_field, volume_field, muted_field, optional @ ..] =
++        fields.as_slice()
++    else {
++        return Err(DesktopProviderError::Status);
++    };
++    let (magic, version, capability_field, volume_field, muted_field) = (
++        *magic,
++        *version,
++        *capability_field,
++        *volume_field,
++        *muted_field,
++    );
++    let mut optional = optional.iter().copied();
+     if magic != STATUS_MAGIC || version != STATUS_VERSION {
+         return Err(DesktopProviderError::Status);
+     }
+@@ -482,19 +486,32 @@
+     // The display field exists exactly when display power is advertised, so
+     // a minor-zero renderer keeps rejecting the bit and a minor-zero provider
+     // keeps sending five fields.
+-    let display_off = match (
+-        capabilities.contains(DesktopCapabilities::DISPLAY_POWER),
+-        display_field,
+-    ) {
+-        (true, Some(display)) => !parse_flag(display)?,
+-        (false, None) => false,
+-        _ => return Err(DesktopProviderError::Status),
++    let display_off = if capabilities.contains(DesktopCapabilities::DISPLAY_POWER) {
++        !parse_flag(optional.next().ok_or(DesktopProviderError::Status)?)?
++    } else {
++        false
+     };
++    // Downstream: the idle field follows the display field and exists exactly
++    // when the idle capability is advertised.
++    let idle = if capabilities.contains(DesktopCapabilities::IDLE) {
++        let millis = optional
++            .next()
++            .ok_or(DesktopProviderError::Status)?
++            .parse::<u64>()
++            .map_err(|_| DesktopProviderError::Status)?;
++        Some(Duration::from_millis(millis))
++    } else {
++        None
++    };
++    if optional.next().is_some() {
++        return Err(DesktopProviderError::Status);
++    }
+     Ok(DesktopState {
+         capabilities,
+         volume,
+         muted,
+         display_off,
++        idle,
+     })
+ }
+ 
+@@ -524,6 +541,7 @@
+                 volume: Some(42),
+                 muted: true,
+                 display_off: false,
++                idle: None,
+             })
+         );
+         assert_eq!(
+@@ -533,11 +551,30 @@
+                 volume: None,
+                 muted: false,
+                 display_off: false,
++                idle: None,
+             })
+         );
+     }
+ 
+     #[test]
++    fn status_parser_reads_idle_after_display_power_only_when_advertised() {
++        let state = parse_status(b"T1BRIDGE-DESKTOP 1 48 - - 1 61500\n").expect("idle status");
++        assert_eq!(state.idle, Some(Duration::from_millis(61_500)));
++        assert!(!state.display_off);
++        let state = parse_status(b"T1BRIDGE-DESKTOP 1 32 - - 250\n").expect("idle only");
++        assert_eq!(state.idle, Some(Duration::from_millis(250)));
++        for bad in [
++            &b"T1BRIDGE-DESKTOP 1 32 - -\n"[..],
++            b"T1BRIDGE-DESKTOP 1 48 - - 1\n",
++            b"T1BRIDGE-DESKTOP 1 32 - - -5\n",
++            b"T1BRIDGE-DESKTOP 1 16 - - 1 250\n",
++            b"T1BRIDGE-DESKTOP 1 32 - - 250 1\n",
++        ] {
++            assert!(parse_status(bad).is_err());
++        }
++    }
++
++    #[test]
+     fn status_parser_reads_display_power_only_when_advertised() {
+         assert_eq!(
+             parse_status(b"T1BRIDGE-DESKTOP 1 17 42 0 0\n"),
+@@ -546,6 +583,7 @@
+                 volume: Some(42),
+                 muted: false,
+                 display_off: true,
++                idle: None,
+             })
+         );
+         assert_eq!(
+@@ -555,6 +593,7 @@
+                 volume: None,
+                 muted: false,
+                 display_off: false,
++                idle: None,
+             })
+         );
+         for invalid in [
+
+--- a/crates/t1-touchbar/src/idle_dim.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/crates/t1-touchbar/src/idle_dim.rs	2026-12-06 00:00:32.712986334 +0100
+@@ -0,0 +1,118 @@
++//! Downstream: macOS-style Touch Bar inactivity dimming.
++//!
++//! The panel dims after [`DIM_AFTER`] without user input and goes dark after
++//! [`OFF_AFTER`], matching Apple's own Touch Bar behaviour (60 s dim, a further
++//! 15 s to off). User input is either a Touch Bar contact or desktop input
++//! reported by the provider as an idle duration. Without a desktop idle source
++//! the policy stays disabled, so the panel never dims while the user types.
++
++use std::time::Duration;
++
++pub const DIM_AFTER: Duration = Duration::from_secs(60);
++pub const OFF_AFTER: Duration = Duration::from_secs(75);
++
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub enum IdleLevel {
++    #[default]
++    Active,
++    Dim,
++    Off,
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++pub struct IdlePolicy {
++    enabled: bool,
++    last_activity: Duration,
++}
++
++impl IdlePolicy {
++    /// Records a Touch Bar contact or another lit-panel requirement.
++    pub fn note_activity(&mut self, now: Duration) {
++        self.last_activity = self.last_activity.max(now);
++    }
++
++    /// Records the desktop's input idle time sampled at `now`. `None` (no
++    /// idle source) disables dimming.
++    pub fn note_desktop_idle(&mut self, now: Duration, idle: Option<Duration>) {
++        let Some(idle) = idle else {
++            self.enabled = false;
++            return;
++        };
++        if !self.enabled {
++            self.enabled = true;
++            self.last_activity = now;
++        }
++        self.note_activity(now.saturating_sub(idle));
++    }
++
++    #[must_use]
++    pub fn level(&self, now: Duration) -> IdleLevel {
++        if !self.enabled {
++            return IdleLevel::Active;
++        }
++        let idle = now.saturating_sub(self.last_activity);
++        if idle >= OFF_AFTER {
++            IdleLevel::Off
++        } else if idle >= DIM_AFTER {
++            IdleLevel::Dim
++        } else {
++            IdleLevel::Active
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const fn secs(value: u64) -> Duration {
++        Duration::from_secs(value)
++    }
++
++    #[test]
++    fn disabled_without_a_desktop_idle_source() {
++        let mut policy = IdlePolicy::default();
++        assert_eq!(policy.level(secs(1000)), IdleLevel::Active);
++        policy.note_desktop_idle(secs(10), Some(secs(0)));
++        policy.note_desktop_idle(secs(1000), None);
++        assert_eq!(policy.level(secs(2000)), IdleLevel::Active);
++    }
++
++    #[test]
++    fn dims_then_turns_off_with_desktop_idle() {
++        let mut policy = IdlePolicy::default();
++        policy.note_desktop_idle(secs(10), Some(secs(0)));
++        policy.note_desktop_idle(secs(100), Some(secs(59)));
++        assert_eq!(policy.level(secs(100)), IdleLevel::Active);
++        assert_eq!(policy.level(secs(101)), IdleLevel::Dim);
++        assert_eq!(policy.level(secs(116)), IdleLevel::Off);
++    }
++
++    #[test]
++    fn enabling_starts_the_clock_at_enable_time() {
++        let mut policy = IdlePolicy::default();
++        policy.note_desktop_idle(secs(500), Some(secs(400)));
++        assert_eq!(policy.level(secs(500)), IdleLevel::Active);
++    }
++
++    #[test]
++    fn touch_or_desktop_input_restores_the_panel() {
++        let mut policy = IdlePolicy::default();
++        policy.note_desktop_idle(secs(100), Some(secs(0)));
++        assert_eq!(policy.level(secs(200)), IdleLevel::Off);
++        policy.note_activity(secs(200));
++        assert_eq!(policy.level(secs(200)), IdleLevel::Active);
++        policy.note_desktop_idle(secs(300), Some(secs(1)));
++        assert_eq!(policy.level(secs(300)), IdleLevel::Active);
++    }
++
++    #[test]
++    fn stale_desktop_samples_never_move_activity_backwards() {
++        let mut policy = IdlePolicy::default();
++        policy.note_desktop_idle(secs(100), Some(secs(0)));
++        policy.note_activity(secs(150));
++        policy.note_desktop_idle(secs(160), Some(secs(60)));
++        assert_eq!(policy.level(secs(200)), IdleLevel::Active);
++        assert_eq!(policy.level(secs(210)), IdleLevel::Dim);
++    }
++}
+
+--- a/crates/t1-touchbar/src/lib.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar/src/lib.rs	2026-12-05 23:58:29.314140848 +0100
+@@ -4,6 +4,7 @@
+ pub mod desktop_provider;
+ pub mod framebuffer;
+ pub mod gesture;
++pub mod idle_dim;
+ mod overlay_labels;
+ pub mod overlay_state;
+ pub mod renderer_launcher;
+
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_uinput.c	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_uinput.c	2026-12-05 22:48:54.992024990 +0100
+@@ -13,11 +13,11 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+-#define KEY_COUNT 13U
++#define KEY_COUNT 20U
+ 
+ struct t1_touchbar_uinput {
+ 	int descriptor;
+-	uint16_t held;
++	uint32_t held;
+ 	int created;
+ };
+ 
+@@ -35,12 +35,21 @@
+ 	KEY_F10,
+ 	KEY_F11,
+ 	KEY_F12,
++	KEY_VOLUMEDOWN,
++	KEY_VOLUMEUP,
++	KEY_MUTE,
++	KEY_BRIGHTNESSDOWN,
++	KEY_BRIGHTNESSUP,
++	KEY_KBDILLUMDOWN,
++	KEY_KBDILLUMUP,
+ };
+ 
+ _Static_assert(T1_TOUCHBAR_KEY_ESCAPE == 0,
+ 	       "Touch Bar key ABI changed");
+ _Static_assert(T1_TOUCHBAR_KEY_F12 == 12,
+ 	       "Touch Bar key ABI changed");
++_Static_assert(T1_TOUCHBAR_KEY_KBDILLUM_UP == 19,
++	       "Touch Bar key ABI changed");
+ 
+ static int write_all(int descriptor, const void *data, size_t size)
+ {
+@@ -130,22 +139,22 @@
+ enum t1_touchbar_io_status t1_touchbar_uinput_tap(
+ 	struct t1_touchbar_uinput *device, enum t1_touchbar_key key)
+ {
+-	uint16_t mask;
++	uint32_t mask;
+ 
+ 	if (device == NULL || device->descriptor < 0 || !valid_key(key))
+ 		return T1_TOUCHBAR_IO_ERROR_ARGUMENT;
+-	mask = (uint16_t)(UINT16_C(1) << (unsigned int)key);
++	mask = UINT32_C(1) << (unsigned int)key;
+ 	if ((device->held & mask) != 0)
+ 		return T1_TOUCHBAR_IO_ERROR_PROTOCOL;
+ 	device->held |= mask;
+ 	if (emit(device, key, 1) != 0) {
+ 		if (emit(device, key, 0) == 0)
+-			device->held &= (uint16_t)~mask;
++			device->held &= ~mask;
+ 		return T1_TOUCHBAR_IO_ERROR_IO;
+ 	}
+ 	if (emit(device, key, 0) != 0)
+ 		return T1_TOUCHBAR_IO_ERROR_IO;
+-	device->held &= (uint16_t)~mask;
++	device->held &= ~mask;
+ 	return T1_TOUCHBAR_IO_OK;
+ }
+ 
+@@ -158,7 +167,7 @@
+ 	if (device == NULL || device->descriptor < 0)
+ 		return T1_TOUCHBAR_IO_ERROR_ARGUMENT;
+ 	for (index = 0; index < KEY_COUNT; ++index) {
+-		uint16_t mask = (uint16_t)(UINT16_C(1) << index);
++		uint32_t mask = UINT32_C(1) << index;
+ 
+ 		if ((device->held & mask) == 0)
+ 			continue;
+@@ -166,7 +175,7 @@
+ 			result = T1_TOUCHBAR_IO_ERROR_IO;
+ 			continue;
+ 		}
+-		device->held &= (uint16_t)~mask;
++		device->held &= ~mask;
+ 	}
+ 	return result;
+ }
+
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_uinput.h	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_uinput.h	2026-12-05 22:48:54.983246805 +0100
+@@ -17,11 +17,19 @@
+ 	T1_TOUCHBAR_KEY_F10,
+ 	T1_TOUCHBAR_KEY_F11,
+ 	T1_TOUCHBAR_KEY_F12,
++	T1_TOUCHBAR_KEY_VOLUME_DOWN,
++	T1_TOUCHBAR_KEY_VOLUME_UP,
++	T1_TOUCHBAR_KEY_MUTE,
++	T1_TOUCHBAR_KEY_BRIGHTNESS_DOWN,
++	T1_TOUCHBAR_KEY_BRIGHTNESS_UP,
++	T1_TOUCHBAR_KEY_KBDILLUM_DOWN,
++	T1_TOUCHBAR_KEY_KBDILLUM_UP,
+ };
+ 
+ struct t1_touchbar_uinput;
+ 
+-/* Creates a virtual keyboard limited to Escape and F1 through F12. */
++/* Creates a virtual keyboard limited to Escape, F1 through F12 and the
++ * volume, mute, display-brightness and keyboard-backlight keys. */
+ enum t1_touchbar_io_status t1_touchbar_uinput_create(
+ 	struct t1_touchbar_uinput **device);
+ 
+
+--- a/crates/t1-touchbar-hw/src/service.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar-hw/src/service.rs	2026-12-05 22:48:54.994538087 +0100
+@@ -976,6 +976,13 @@
+         KeyCode::F10 => TouchBarKey::F10,
+         KeyCode::F11 => TouchBarKey::F11,
+         KeyCode::F12 => TouchBarKey::F12,
++        KeyCode::VolumeDown => TouchBarKey::VolumeDown,
++        KeyCode::VolumeUp => TouchBarKey::VolumeUp,
++        KeyCode::Mute => TouchBarKey::Mute,
++        KeyCode::BrightnessDown => TouchBarKey::BrightnessDown,
++        KeyCode::BrightnessUp => TouchBarKey::BrightnessUp,
++        KeyCode::KbdIllumDown => TouchBarKey::KbdIllumDown,
++        KeyCode::KbdIllumUp => TouchBarKey::KbdIllumUp,
+     }
+ }
+ 
+
+--- a/crates/t1-touchbar-hw/src/wire.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar-hw/src/wire.rs	2026-12-05 22:48:54.993703796 +0100
+@@ -234,6 +234,13 @@
+     F10 = 68,
+     F11 = 87,
+     F12 = 88,
++    Mute = 113,
++    VolumeDown = 114,
++    VolumeUp = 115,
++    BrightnessDown = 224,
++    BrightnessUp = 225,
++    KbdIllumDown = 229,
++    KbdIllumUp = 230,
+ }
+ 
+ impl KeyCode {
+@@ -257,6 +264,13 @@
+             68 => Self::F10,
+             87 => Self::F11,
+             88 => Self::F12,
++            113 => Self::Mute,
++            114 => Self::VolumeDown,
++            115 => Self::VolumeUp,
++            224 => Self::BrightnessDown,
++            225 => Self::BrightnessUp,
++            229 => Self::KbdIllumDown,
++            230 => Self::KbdIllumUp,
+             _ => return None,
+         })
+     }
+
+--- a/kernel/appletbdrm-t1/Makefile	2026-09-21 00:02:03.000000000 +0200
++++ b/kernel/appletbdrm-t1/Makefile	2026-12-05 16:21:32.256301285 +0100
+@@ -1,3 +1,4 @@
++ccflags-y += -include $(src)/../t1_compat_619.h
+ KDIR ?= /lib/modules/$(shell uname -r)/build
+ 
+ .PHONY: all clean test sanitize
+
+--- a/kernel/t1_compat_619.h	1970-01-01 01:00:00.000000000 +0100
++++ b/kernel/t1_compat_619.h	2026-12-05 16:21:32.250201930 +0100
+@@ -0,0 +1,19 @@
++/* Local Fedora 6.19 backport: allocation helpers added in Linux 7.0. */
++#ifndef T1_COMPAT_619_H
++#define T1_COMPAT_619_H
++#include <linux/slab.h>
++#define __t1_gfp(...) __t1_gfp_(__VA_ARGS__ __VA_OPT__(,) GFP_KERNEL)
++#define __t1_gfp_(g, ...) (g)
++#ifndef kzalloc_obj
++#define kzalloc_obj(obj, ...)  kzalloc(sizeof(obj), __t1_gfp(__VA_ARGS__))
++#endif
++#ifndef kmalloc_obj
++#define kmalloc_obj(obj, ...)  kmalloc(sizeof(obj), __t1_gfp(__VA_ARGS__))
++#endif
++#ifndef kzalloc_objs
++#define kzalloc_objs(obj, n, ...) kcalloc((n), sizeof(obj), __t1_gfp(__VA_ARGS__))
++#endif
++#ifndef kmalloc_objs
++#define kmalloc_objs(obj, n, ...) kmalloc_array((n), sizeof(obj), __t1_gfp(__VA_ARGS__))
++#endif
++#endif
+
+--- a/kernel/uvcvideo-t1/Makefile	2026-09-21 00:02:03.000000000 +0200
++++ b/kernel/uvcvideo-t1/Makefile	2026-12-05 16:21:34.839567463 +0100
+@@ -1,3 +1,4 @@
++ccflags-y += -include $(src)/../t1_compat_619.h
+ # SPDX-License-Identifier: GPL-2.0
+ KDIR ?= /lib/modules/$(shell uname -r)/build
+ 
