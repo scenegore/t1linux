@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card*-eDP-*", KERNELS=="0000:01:00.0", TEST=="/usr/local/sbin/mbp-dgpu-edp-off", RUN+="/usr/local/sbin/mbp-dgpu-edp-off %k"

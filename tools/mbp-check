@@ -1,0 +1,102 @@
+#!/bin/bash
+# mbp-check: non-interactive health check for a MacBookPro13,x running these fixes.
+# Prints one line per check: PASS / FAIL / WARN / SKIP. Exit code = number of FAILs.
+# Run as root for the full set (some checks read debugfs / PCI config space).
+#   mbp-check            all checks
+#   mbp-check --power    also sample package C-states for 10 s (needs turbostat)
+
+fails=0
+say() { printf '%-5s %-14s %s\n' "$1" "$2" "$3"; [ "$1" = FAIL ] && fails=$((fails + 1)); return 0; }
+have() { command -v "$1" >/dev/null 2>&1; }
+active() { systemctl is-active --quiet "$1"; }
+
+model=$(cat /sys/class/dmi/id/product_name 2>/dev/null)
+case "$model" in MacBookPro13,*) say PASS model "$model" ;; *) say WARN model "untested model: ${model:-unknown}" ;; esac
+
+# --- sleep ---------------------------------------------------------------
+grep -q '\[deep\]' /sys/power/mem_sleep && say PASS sleep "mem_sleep = deep (S3)" || say FAIL sleep "mem_sleep is not deep: $(cat /sys/power/mem_sleep)"
+for u in mbp-tb-sleep.service mbp-dgpu-sleep.service mbp-t1-sleep.service; do
+    [ -e "/etc/systemd/system/$u" ] || { say SKIP sleep "$u not installed"; continue; }
+    systemctl is-enabled --quiet "$u" && say PASS sleep "$u enabled" || say FAIL sleep "$u installed but not enabled"
+done
+last=$(journalctl -b -o short-monotonic --no-pager 2>/dev/null | grep -E 'PM: suspend exit' | tail -1)
+n=$(journalctl -b --no-pager 2>/dev/null | grep -c 'PM: suspend entry (deep)')
+say INFO sleep "S3 cycles this boot: $n"
+
+# --- failed units ----------------------------------------------------------
+f=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
+[ -z "$f" ] && say PASS systemd "no failed units" || say FAIL systemd "failed: $f"
+
+# --- Wi-Fi / Bluetooth -----------------------------------------------------
+wl=$(ls /sys/class/net | grep -m1 '^wl')
+if [ -n "$wl" ]; then
+    st=$(cat /sys/class/net/$wl/operstate)
+    [ "$st" = up ] && say PASS wifi "$wl up ($(iw dev $wl link 2>/dev/null | awk '/freq/{print $2" MHz"}'))" || say WARN wifi "$wl $st (not connected?)"
+else say FAIL wifi "no wireless interface"; fi
+if [ -d /sys/class/bluetooth/hci0 ]; then
+    have bluetoothctl && bluetoothctl show 2>/dev/null | grep -q 'Powered: yes' && say PASS bluetooth "hci0 powered" || say WARN bluetooth "hci0 present, not powered"
+else say FAIL bluetooth "no hci0"; fi
+
+# --- GPUs / displays -------------------------------------------------------
+lsmod | grep -q '^i915' && say PASS igpu "i915 loaded" || say FAIL igpu "i915 not loaded"
+edp=$(ls -d /sys/class/drm/card*-eDP-1 2>/dev/null | head -1)
+[ -n "$edp" ] && [ "$(cat $edp/status)" = connected ] && say PASS panel "internal panel on Intel ($(basename $edp))" || say FAIL panel "internal eDP-1 not connected on i915"
+if grep -q 'set DDI_A_4_LANES\|DDI A at 2 lanes' <(journalctl -k -b --no-pager 2>/dev/null); then
+    say INFO panel "firmware booted the Radeon; DDI-A 4-lane fix applied"
+fi
+dg=/sys/bus/pci/devices/0000:01:00.0
+if [ -e $dg ]; then
+    rs=$(cat $dg/power/runtime_status)
+    ext=$(grep -l '^connected' /sys/class/drm/card*-DP-[3-9]/status 2>/dev/null | wc -l)
+    if [ "$ext" -gt 0 ]; then say PASS dgpu "Radeon $rs, driving $ext external display(s)"
+    elif [ "$rs" = suspended ]; then say PASS dgpu "Radeon runtime-suspended (no external display)"
+    else say WARN dgpu "Radeon $rs with no external display (should idle to suspended)"; fi
+    lsmod | grep -q '^mbp_baco' && say PASS dgpu "mbp_baco loaded" || say FAIL dgpu "mbp_baco not loaded"
+    journalctl -k -b --no-pager 2>/dev/null | grep -q 'mbp_dgpu_pm: armed' && say PASS dgpu "mbp_dgpu_pm armed" || say FAIL dgpu "mbp_dgpu_pm not armed"
+else say FAIL dgpu "Radeon 01:00.0 not on the bus"; fi
+
+# --- Thunderbolt / USB-C ---------------------------------------------------
+for rp in 0000:00:01.1 0000:00:01.2; do
+    up=$(ls -d /sys/bus/pci/devices/$rp/0000:??:??.? 2>/dev/null | head -1)
+    if [ -z "$up" ]; then say FAIL usb-c "no Thunderbolt controller behind $rp"; continue; fi
+    if [ "$(id -u)" = 0 ]; then
+        lc=$(setpci -s ${rp#0000:} CAP_EXP+10.w 2>/dev/null)
+        [ $((0x${lc:-0} & 3)) -ne 0 ] && a="ASPM on" || a="ASPM OFF (blocks PC6)"
+    else a="ASPM ?"; fi
+    xh=$(find $up/ -maxdepth 4 -name driver -lname '*/xhci_hcd' 2>/dev/null | wc -l)
+    [ "$xh" -gt 0 ] && say PASS usb-c "$rp: controller up, xHCI bound, $a" || say FAIL usb-c "$rp: no xHCI bound below it, $a"
+done
+
+# --- audio -----------------------------------------------------------------
+lsmod | grep -q snd_hda_codec_cs8409 && say PASS audio "cs8409 codec driver loaded" || say FAIL audio "snd_hda_codec_cs8409 not loaded"
+if grep -q 'Cirrus Logic CS8409\|CS8409' /proc/asound/card*/codec#* 2>/dev/null; then
+    say PASS audio "CS8409 codec present on the PCH HDA card"
+else say FAIL audio "no CS8409 codec found in /proc/asound"; fi
+if have pactl; then
+    port=$(pactl list sinks 2>/dev/null | awk '/Active Port/{print $3; exit}')
+    say INFO audio "default sink port: ${port:-none} (speakers need a manual listen test)"
+fi
+
+# --- keyboard / touchpad ---------------------------------------------------
+lsmod | grep -q '^applespi' && say PASS input "applespi loaded" || say FAIL input "applespi not loaded"
+[ -e /sys/class/leds/spi::kbd_backlight ] && say PASS input "keyboard backlight exposed" || say WARN input "no spi::kbd_backlight"
+
+# --- T1: Touch Bar / Touch ID ----------------------------------------------
+if systemctl cat t1-touchbar-hw.service >/dev/null 2>&1; then
+    active t1-touchbar-hw.service && say PASS touchbar "t1-touchbar-hw running" || say FAIL touchbar "t1-touchbar-hw not running"
+    active t1bridge-fingerprint.socket && say PASS touchid "fingerprint socket listening" || say FAIL touchid "t1bridge-fingerprint.socket not listening"
+    active t1bridge-keybag.service && say PASS touchid "keybag relay running" || say WARN touchid "keybag relay not running (starts on demand)"
+    grep -q pam_fprintd /etc/pam.d/system-auth 2>/dev/null && say PASS touchid "pam_fprintd in system-auth" || say WARN touchid "fingerprint not enabled in PAM (authselect enable-feature with-fingerprint)"
+else say SKIP touchbar "t1bridge not installed"; fi
+
+# --- power -----------------------------------------------------------------
+grep -q 'intel_iommu=on,igfx_off' /proc/cmdline && say PASS power "intel_iommu=on,igfx_off (PC6 fix)" || say WARN power "intel_iommu=on,igfx_off missing (package stuck at PC3)"
+grep -q 'drm.debug' /proc/cmdline && say WARN power "drm.debug still on the cmdline"
+if [ "$1" = --power ] && have turbostat && [ "$(id -u)" = 0 ]; then
+    read -r pc3 pc6 pc7 w < <(turbostat --quiet --show Pkg%pc3,Pkg%pc6,Pkg%pc7,PkgWatt --interval 10 --num_iterations 1 2>/dev/null | awk 'NR==2{print $1,$2,$3,$4}')
+    deep=$(awk -v a="$pc6" -v b="$pc7" 'BEGIN{print a+b}')
+    awk -v d="$deep" 'BEGIN{exit !(d>5)}' && say PASS power "PC6+PC7 ${deep}%, PC3 ${pc3}%, pkg ${w} W" || say WARN power "deep package C-states only ${deep}% (PC3 ${pc3}%), pkg ${w} W"
+fi
+
+echo "---- $fails failure(s)"
+exit $fails

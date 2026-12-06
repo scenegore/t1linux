@@ -1,0 +1,5 @@
+[Unit]
+Description=MBP13,3: clear the failed state after mbp-lid-guard cancelled a suspend (intended)
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl reset-failed mbp-lid-guard.service

@@ -1,0 +1,15 @@
+[Unit]
+Description=MBP13,3: remove Thunderbolt subtrees before suspend, rescan after resume
+Before=sleep.target systemd-suspend.service
+StopWhenUnneeded=yes
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mbp-tb off
+ExecStop=/usr/local/sbin/mbp-tb on
+TimeoutStartSec=30
+TimeoutStopSec=60
+[Install]
+WantedBy=sleep.target
+# a failed removal aborts the suspend instead of sleeping with live TB chips
+RequiredBy=systemd-suspend.service

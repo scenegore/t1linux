@@ -1,0 +1,41 @@
+#!/bin/bash
+# mbp-t1-wake: relight the T1 Touch Bar after S3 (2026-12-05, upstream t1bridge #18 / #68).
+# 1) ACPI \_SB.PCI0.XHC1.RHUB.ASOC.SOCW(1): EC mailbox 6 then 2 = "host awake" to the T1 (10s bounded).
+#    NEVER call ASOC.FRST: it hard-resets the T1 into iBoot recovery (05ac:1281) until a reboot.
+# 2) Unpark: HID feature report 3 on the T1's 0xff12 interface (1-3:2.6), byte1 = 2 (appletbdrm parks with 1).
+log() { echo "mbp-t1-wake: $*"; logger -t mbp-t1-wake "$*"; }
+# A Touch ID check that began before the suspend (lid reopened while the pre-sleep hooks were
+# still running, then the system slept anyway) dies with the T1's USB reset, and the broker
+# would wait ~30s for it while the Touch Bar keeps showing the prompt. Restart the broker so
+# the lock screen gets an immediate error and starts a fresh check. Brokers started after
+# the suspend began are left alone.
+b=$(systemctl show -P ActiveEnterTimestampMonotonic t1-touchid-auth.service 2>/dev/null)
+s=$(cat /run/mbp-suspend-stamp 2>/dev/null)  # written by system-sleep/mbp-suspend-stamp
+if [ "$(systemctl is-active t1-touchid-auth.service)" = active ] &&
+   [ "${b:-0}" -gt 0 ] && [ "${s:-0}" -gt 0 ] && [ "$b" -lt "$s" ]; then
+  systemctl restart t1-touchid-auth.service && log "restarted Touch ID broker (session spanned suspend)"
+fi
+E=/sys/module/mbp_tbpwr/parameters
+[ -e $E/eval ] || modprobe mbp_tbpwr 2>/dev/null || insmod /lib/modules/$(uname -r)/extra/mbp_tbpwr.ko 2>/dev/null
+if [ -e $E/eval ]; then
+  echo '\_SB.PCI0.XHC1.RHUB.ASOC.SOCW 1' > $E/eval 2>/dev/null; log "$(cat $E/last)"
+else
+  log "WARNING: mbp_tbpwr unavailable, SOCW skipped"
+fi
+sleep 2
+for i in $(seq 1 20); do
+  H=$(for h in /sys/class/hidraw/hidraw*; do
+        readlink -f $h/device | grep -qE '/[0-9]+-[0-9.]+:2\.6/0003:05AC:8600\.' && basename $h; done | head -1)
+  [ -n "$H" ] && break; sleep 0.5
+done
+[ -n "$H" ] || { log "ERROR: T1 hidraw (if 2.6) not found"; exit 1; }
+python3 -I - /dev/$H <<'PY'
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+ioc = lambda n, s: (3 << 30) | (s << 16) | (ord('H') << 8) | n
+buf = bytearray(bytes.fromhex("03 02 f4 01") + bytes(11))
+fcntl.ioctl(fd, ioc(0x06, 15), buf)                      # HIDIOCSFEATURE
+rb = bytearray([3]) + bytearray(14); fcntl.ioctl(fd, ioc(0x07, 15), rb)  # HIDIOCGFEATURE
+print("report3 now", rb[:2].hex(' '))
+PY
+log "unpark sent on $H"

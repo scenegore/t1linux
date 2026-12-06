@@ -1,0 +1,7 @@
+#!/bin/bash
+# The Radeon's eDP output is wired to nothing (gmux routes the panel to Intel) but reports
+# "connected", which makes amdgpu refuse runtime suspend (BACO). Force it off, then re-run the idle check.
+GPU=/sys/bus/pci/devices/0000:01:00.0
+for c in $GPU/drm/card*/card*-eDP-*; do [ -e "$c/status" ] && echo off > "$c/status"; done
+if [ "$(cat $GPU/power/control)" = auto ]; then echo on > $GPU/power/control; echo auto > $GPU/power/control; fi
+logger -t mbp-dgpu "forced Radeon eDP off ($1)"

@@ -1,0 +1,12 @@
+#!/bin/bash
+# mbp-t1-presleep: stop the T1 (iBridge 05ac:8600) from waking the Mac out of S3 (2026-12-05).
+# With the Touch Bar lit at suspend time, the T1 signals USB remote wakeup (XHC1 PME, GPE 0x6D)
+# within seconds -> the machine bounced straight back out of S3 with the lid closed.
+# usbhid re-arms wakeup at every (re-)enumeration, so disarm it right before each sleep.
+# Lid, keyboard/trackpad (SPI) and power button have their own wake paths and are unaffected.
+for d in /sys/bus/usb/devices/*; do
+  [ "$(cat $d/idVendor 2>/dev/null)" = 05ac ] && [ "$(cat $d/idProduct 2>/dev/null)" = 8600 ] || continue
+  [ -w $d/power/wakeup ] || continue
+  echo disabled > $d/power/wakeup && logger -t mbp-t1-presleep "$(basename $d): USB remote wakeup disabled"
+done
+exit 0

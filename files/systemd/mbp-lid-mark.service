@@ -1,0 +1,10 @@
+[Unit]
+Description=MBP13,3: remember the lid state when a sleep starts
+Before=sleep.target systemd-suspend.service mbp-tb-sleep.service mbp-dgpu-sleep.service mbp-t1-sleep.service mbp-tb-aspm-sleep.service
+StopWhenUnneeded=yes
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mbp-lid-guard mark
+[Install]
+WantedBy=sleep.target

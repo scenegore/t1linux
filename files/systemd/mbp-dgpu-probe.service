@@ -1,0 +1,5 @@
+[Unit]
+Description=MBP13,3: wake the Radeon briefly to detect a display on a new USB-C device
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mbp-dgpu probe

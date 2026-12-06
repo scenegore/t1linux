@@ -1,0 +1,76 @@
+# Install guide (draft)
+
+Order matters: boot setup first (panel on Intel), then this repo's installer, then the
+upstream projects. Keep a backup of the ESP and `/boot` before starting, and **never touch
+the `EFI/APPLE` folder** (it holds the T1's FDRData, which Touch ID needs).
+
+## 1. Boot with the panel on Intel
+
+The firmware only powers the Intel GPU when it thinks macOS is booting. Install rEFInd's
+EFI binary as a small boot stage that spoofs macOS and chains to Fedora's shim:
+
+1. Copy `refind_x64.efi` to `/boot/efi/EFI/refind-mbp/` and `files/refind/refind.conf` next to it.
+2. Set the `gpu-power-prefs` NVRAM variable to integrated:
+   ```
+   VAR=/sys/firmware/efi/efivars/gpu-power-prefs-fa4ce28d-b62f-4c99-9cc3-6815686e30f9
+   chattr -i $VAR 2>/dev/null; printf '\x07\x00\x00\x00\x01\x00\x00\x00' > $VAR
+   ```
+3. Add a boot entry: `efibootmgr -c -d /dev/nvme0n1 -p <ESP partition> -L "Fedora (iGPU)" -l '\EFI\refind-mbp\refind_x64.efi'`
+
+Dual boot note: OpenCore with `LauncherOption=Full` puts itself first in BootOrder every time
+it runs. Pick Fedora with Option at power-on, or set BootNext.
+
+## 2. This repo
+
+```
+sudo dnf install kernel-devel-$(uname -r) gcc make
+sudo ./install.sh --dry-run      # read what it will do
+sudo ./install.sh
+```
+
+It builds the modules for the running kernel, installs the files, dumps the VBT (boot
+without an external monitor attached first), adds `intel_iommu=on,igfx_off mbp_baco.enable=1
+mbp_baco.px=1` to the kernel command line, enables the sleep units and rebuilds the initramfs.
+
+## 3. Wi-Fi (BCM43602)
+
+5 GHz is unusable with the stock setup. Install a 13,x board NVRAM file as
+`/usr/lib/firmware/updates/brcm/brcmfmac43602-pcie.Apple Inc.-MacBookPro13,3.txt` (and as
+`brcmfmac43602-pcie.txt`), with `macaddr=` set to a stable locally administered address.
+`files/modprobe.d/brcmfmac-mbp.conf` (`feature_disable=0x82000`) is installed by `install.sh`.
+<!-- TODO: link the NVRAM source and check its license before shipping it -->
+
+## 4. Audio (CS8409)
+
+Install [snd_hda_macbookpro](https://github.com/davidjo/snd_hda_macbookpro) with DKMS, after
+applying `patches/snd_hda_macbookpro/0001-reinit-speaker-amps-after-s3.patch` (speakers are
+silent after S3 without it).
+
+## 5. Touch Bar, Touch ID, camera (T1)
+
+1. Build [t1bridge](https://github.com/standardagents/t1bridge) with
+   `patches/t1bridge/0001-mbp13-fixes.patch` applied (Touch Bar relight after S3, media keys,
+   idle dim, Touch ID relay restart after S3, kernel 6.19 build fixes).
+2. Touch ID also needs t1bridge's patched libfprint and fprintd builds.
+3. Install `files/modprobe.d/t1bridge.conf`, `files/dracut.conf.d/91-t1bridge.conf`.
+4. usbmuxd must not grab the T1: install `files/udev/39-usbmuxd.rules` (the stock rule with
+   the `5ac/8600` iBridge match removed).
+5. SELinux: `semodule -i files/selinux/t1bridge_fprint.cil`
+6. Touch Bar on the GDM greeter: add `gdm-greeter`…`gdm-greeter-4` to the `t1bridge` group.
+7. `authselect enable-feature with-fingerprint`, then enrol with `fprintd-enroll`.
+8. `systemctl enable mbp-t1-sleep.service` (the installer does this if t1bridge is present).
+
+## 6. Keyboard layout
+
+ISO keyboards: `files/modprobe.d/applespi-iso.conf` (`iso_layout=1`) is installed by
+`install.sh`. Remove it on ANSI keyboards.
+
+## Verify
+
+Reboot, then `sudo tools/mbp-check --power`, then work through [TESTING.md](TESTING.md).
+
+## After a kernel update
+
+Until there is a kernel-install plugin: rebuild the modules for the new kernel (`install.sh`
+does it for the running kernel), copy the kernel command line options to the new entry
+(`grubby --info=ALL`), and rebuild its initramfs.

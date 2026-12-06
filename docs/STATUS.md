@@ -1,0 +1,89 @@
+# Status: MacBookPro13,3 (15" 2016, Radeon Pro 450/455/460) on Fedora 44
+
+Reference machine: MacBookPro13,3, Fedora 44, kernel 6.19.10-300.fc44, GNOME (Wayland).
+Last full check: 2026-12-06. `tools/mbp-check` 0 failures; two RTC-wake S3 cycles via
+`systemctl suspend` with an external monitor (USB-C → Radeon) and a USB-C hub with Ethernet
+attached: everything came back.
+
+Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / not done · ➖ not applicable
+
+## Sleep / power
+
+| Feature | State | Notes |
+|---|---|---|
+| S3 deep sleep (not s2idle) | ✅ | lid and `systemctl suspend`; many cycles over two days |
+| S3 with USB-C devices left plugged in | ✅ | firmware GO2SX (`TBTC 5`) per Thunderbolt side before S3. Hub, Ethernet, stick and monitor came back every time. Longer soak still wanted |
+| S3 with an external monitor attached | ✅ | Radeon goes direct-complete through S3 (`mbp_dgpu_pm`) |
+| No spurious wake on charger | ✅ | TB root-port wake off (`92-mbp-tb-nowake.rules`), T1 USB wake off before S3 |
+| Lid opened during the ~15-20 s pre-sleep phase | ✅ | `mbp-lid-guard`: lid closed at sleep start but open before the actual suspend -> suspend cancelled, hooks run their wake path. Suspends started with the lid open are never cancelled |
+| Package C-states PC6/PC7 | ✅ | `intel_iommu=on,igfx_off` + ASPM on the TB links; idle ~1.6 W package on AC |
+| PC6/PC7 after S3 | ✅ | after each resume `mbp-tb-refresh.service`: soft TB re-cycle (root ports to D3 first, no power cut; the chips come back from the S3 power cut in a state that blocks PC6, +1.1 W) then `mbp-dgpu kick` (one Radeon runtime resume/suspend; it shares the CPU PEG controller with the TB ports and must cycle after them). ~1 min after wake: PC6 ~25 %, 1.5 W. USB-C ports drop out once for a few seconds |
+| PC6/PC7 right after boot | ✅ | PC6 30-35 %, PC7 ~16 %, 1.2 W from 1 min after boot (verified 2026-12-06); no extra kick needed |
+| Radeon off when idle (BACO) | ✅ | `mbp_baco` forces BACO on the Apple VBIOS; ~6 W saved |
+| Battery life measured end to end | 🟡 | not measured yet |
+| Hibernate | ❌ | not set up (masked) |
+
+## Graphics / displays
+
+| Feature | State | Notes |
+|---|---|---|
+| Internal panel on Intel at boot | ✅ | rEFInd `spoof_osx_version` + `gpu-power-prefs=integrated` |
+| External monitor hotplug (USB-C → Radeon) | ✅ | `mbp-dgpu-probe` wakes the Radeon on a new USB-C device |
+| Monitor attached at power-on | ✅ | firmware then boots the Radeon; fixed with the VBT override (`mbp-dump-vbt`) and `DDI_A_4_LANES` (`mbp_gmux_igd`). Both screens lit |
+| PRIME offload to the Radeon on the internal panel | ✅ | `DRI_PRIME=1` renders on radeonsi/Polaris11 (glxinfo), default is Intel. No game/benchmark run yet |
+| Dynamic panel switching (gmux to Radeon) | ➖ | panel stays on Intel by design |
+
+## USB-C / Thunderbolt
+
+| Feature | State | Notes |
+|---|---|---|
+| All 4 ports, USB data | ✅ | |
+| Hotplug while awake | ✅ | |
+| Charging | ✅ | |
+| Thunderbolt devices (TB3 docks, eGPU) | 🟡 | not tested, no device |
+
+## Input
+
+| Feature | State | Notes |
+|---|---|---|
+| Keyboard (applespi), ISO layout | ✅ | `applespi iso_layout=1` for ISO boards |
+| Keyboard backlight | ✅ | GNOME slider + Touch Bar buttons |
+| Touchpad, gestures | ✅ | libinput Apple SPI quirk |
+| Palm rejection / disable-while-typing | 🟡 | enabled, not tested by hand |
+| Touch Bar (function keys, media, brightness) | ✅ | t1bridge + patches; relit after S3, no T1 wake from S3 |
+| Touch Bar on the login screen | ✅ | greeter added to the `t1bridge` group |
+| Touch ID enrolment | ✅ | patched libfprint/fprintd |
+| Touch ID for login / sudo / unlock | 🟡 | PAM configured, broker restarts after S3; needs a hand test |
+
+## Audio / camera / radios
+
+| Feature | State | Notes |
+|---|---|---|
+| Speakers | ✅ | davidjo snd_hda_macbookpro (CS8409) + S3 amp re-init patch |
+| Speakers after S3 | ✅ | |
+| Headphone jack (auto switch) | 🟡 | not tested |
+| Internal mic / headset mic | 🟡 | not tested |
+| HDMI/DP audio via the Radeon | 🟡 | device present, not tested |
+| FaceTime camera | 🟡 | streams H.264 1280x720 (`uvcvideo` from t1bridge). H.264-only: apps (browser, Snapshot) not tested |
+| Wi-Fi 2.4 + 5 GHz (BCM43602) | ✅ | board NVRAM + `brcmfmac feature_disable=0x82000` |
+| Wi-Fi after S3 | ✅ | |
+| Bluetooth | 🟡 | adapter up, scanning works; pairing + audio not tested. No `BCM.hcd` patch file, runs at default UART speed |
+
+## Known problems / TODO
+
+1. **Kernel updates.** Out-of-tree modules are built for one kernel. All five build for
+   7.3.6 but are untested there; the installed 7.3.6 entry also lacks the cmdline
+   (`intel_iommu=on,igfx_off mbp_baco.*`) and the initramfs bits. Needs a kernel-install
+   plugin that rebuilds the modules and keeps the cmdline.
+2. **Pre-sleep takes ~15 s** (USB-C power-down per side: port disable, subtree removal, GO2SX,
+   root-port runtime suspend). Opening the lid in that window now cancels the suspend (mbp-lid-guard),
+   but you still wait for the hooks to finish plus their wake path (~25 s).
+3. **`mbp_iecs` `pts`/`sleep` ops** mirror a private 6.19 struct (`tb_cfg_request`).
+   Not used by the shipped scripts (only `4cc` is), but must be checked per kernel or removed.
+4. **Timed (RTC) wakes come back after a few seconds** instead of at the alarm (seen
+   2026-12-06, with and without USB-C devices; the alarm then fires while awake). Lid sleeps stay asleep.
+   Wake source not identified yet.
+5. **`mbp-d3cold-off.service`** disables d3cold on every PCI device; narrow it.
+6. **Bluetooth firmware patch** (`brcm/BCM.hcd`) missing: extract from macOS or find a source.
+7. **Hardcoded to MacBookPro13,3 PCI addresses** (00:01.1/00:01.2 TB, 01:00.0 Radeon).
+   13,1/13,2 need checking (no Radeon; 13,1 has no T1).

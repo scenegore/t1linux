@@ -1,0 +1,6 @@
+#!/bin/sh
+# systemd-sleep hook: record CLOCK_MONOTONIC (usec) right before the kernel suspends, so
+# resume hooks can tell which services started before the suspend (see mbp-t1-wake).
+[ "$1" = pre ] || exit 0
+python3 -I -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000)' \
+    > /run/mbp-suspend-stamp 2>/dev/null || true

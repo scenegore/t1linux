@@ -1,0 +1,14 @@
+[Unit]
+Description=MBP13,3: remove Radeon before suspend, re-probe after resume
+Before=sleep.target systemd-suspend.service
+StopWhenUnneeded=yes
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mbp-dgpu off
+ExecStop=/usr/local/sbin/mbp-dgpu on
+TimeoutStartSec=20
+[Install]
+WantedBy=sleep.target
+# a failed removal aborts the suspend instead of sleeping with a half-removed GPU
+RequiredBy=systemd-suspend.service

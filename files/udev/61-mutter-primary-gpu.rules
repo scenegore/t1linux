@@ -1,0 +1,2 @@
+# Installed by Linux-MBP/scripts/30-mutter-primary.sh
+SUBSYSTEM=="drm", ENV{DEVNAME}=="/dev/dri/card*", KERNELS=="0000:00:02.0", TAG+="mutter-device-preferred-primary"
