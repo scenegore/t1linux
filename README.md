@@ -67,6 +67,22 @@ Works for OpenGL and Vulkan. Check it took effect with
 `suspended` again a few seconds after it closes. The Radeon adds several watts, so on
 battery expect noticeably shorter runtime.
 
+**Stop GTK4 apps from waking the Radeon.** GTK 4.16 and newer draw with Vulkan by default.
+Starting Vulkan makes the Radeon's driver open the GPU to list it, so every GTK4 app start
+(Settings, Files, Calculator, most GNOME and Flatpak apps) wakes the Radeon for about 6 s
+and the draw jumps to 15-20 W. GTK's OpenGL renderer uses only the Intel GPU and works
+just as well here:
+
+```sh
+mkdir -p ~/.config/environment.d
+echo GSK_RENDERER=ngl > ~/.config/environment.d/50-gsk-renderer.conf   # host apps
+flatpak override --user --env=GSK_RENDERER=ngl                         # all Flatpaks
+```
+
+Log out and back in for host apps to pick it up. Measured with Calculator: 6 s of Radeon
+time per start before, 0 after. Apps you start on the Radeon on purpose (`DRI_PRIME=1`) are
+unaffected. Undo: delete the file and run `flatpak override --user --unset-env=GSK_RENDERER`.
+
 ## Wi-Fi: eduroam and WPA2-Enterprise
 
 Out of the box the BCM43602 cannot join many WPA2-Enterprise networks, eduroam included.
