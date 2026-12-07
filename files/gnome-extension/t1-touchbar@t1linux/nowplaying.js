@@ -9,6 +9,8 @@ const PREFIX = 'org.mpris.MediaPlayer2.';
 const PATH = '/org/mpris/MediaPlayer2';
 const PLAYER = 'org.mpris.MediaPlayer2.Player';
 
+const SKIP_SECONDS = 10;
+
 export class NowPlaying {
     constructor(onChange) {
         this._onChange = onChange;
@@ -78,8 +80,38 @@ export class NowPlaying {
     call(method, name = this.active?.name) {
         if (!name)
             return;
+        if (method === 'Next' || method === 'Previous') {
+            this._skip(method, name);
+            return;
+        }
         Gio.DBus.session.call(name, PATH, PLAYER, method, null, null,
             Gio.DBusCallFlags.NONE, 1000, null, null);
+    }
+
+    // Next/Previous change track when the player can (music, playlists);
+    // otherwise, as macOS does for a single video, they skip 10 s forward or
+    // back. Browsers report a lone video as CanGoNext false, CanSeek true.
+    _skip(method, name) {
+        const bus = Gio.DBus.session;
+        bus.call(name, PATH, 'org.freedesktop.DBus.Properties', 'GetAll',
+            new GLib.Variant('(s)', [PLAYER]), null, Gio.DBusCallFlags.NONE, 1000, null,
+            (conn, result) => {
+                let props = {};
+                try {
+                    [props] = conn.call_finish(result).recursiveUnpack();
+                } catch (e) {
+                    // Unknown: just send the command.
+                }
+                const canTrack = props[method === 'Next' ? 'CanGoNext' : 'CanGoPrevious'];
+                if (canTrack !== false || !props.CanSeek) {
+                    bus.call(name, PATH, PLAYER, method, null, null,
+                        Gio.DBusCallFlags.NONE, 1000, null, null);
+                    return;
+                }
+                const offset = (method === 'Next' ? 1 : -1) * SKIP_SECONDS * 1_000_000;
+                bus.call(name, PATH, PLAYER, 'Seek', new GLib.Variant('(x)', [offset]), null,
+                    Gio.DBusCallFlags.NONE, 1000, null, null);
+            });
     }
 
     _remove(name) {
