@@ -56,7 +56,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | Touch Bar on the login screen | ✅ | greeter added to the `t1bridge` group |
 | Touch Bar settings (hide Esc, keyboard Escape) | ✅ | extension preferences; keyboard Escape via XKB options in `~/.config/xkb` (` key, ` ~ moved next to Left Shift on ISO; or Caps Lock) |
 | Touch ID enrolment | ✅ | patched libfprint/fprintd |
-| Touch ID for login / sudo / unlock | ✅ | `sudo` and unlock confirmed by hand. GNOME drops the finger method from the lock screen when the reader fails early after a wake; the Touch Bar extension restarts the prompt after resume (`fingerprint.js`), recheck pending |
+| Touch ID for login / sudo / unlock | ✅ | `sudo` and unlock confirmed by hand. GNOME drops the finger method from the lock screen when the reader fails early after a wake; the Touch Bar extension restarts the prompt after resume (`fingerprint.js`), confirmed after a lid wake on GNOME 51. At the first login after boot the GDM greeter offers only the password (upstream GNOME 51: the greeter uses the fingerprint only for re-authentication) |
 
 ## Audio / camera / radios
 

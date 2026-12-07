@@ -1,0 +1,16 @@
+.mbp-status-box {
+    spacing: 12px;
+}
+
+.mbp-status-item {
+    font-feature-settings: "tnum";
+}
+
+.mbp-status-discrete {
+    color: #f6a33a;
+    font-weight: bold;
+}
+
+.mbp-status-detail-value {
+    font-feature-settings: "tnum";
+}

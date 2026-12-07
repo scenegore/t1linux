@@ -1,2 +1,7 @@
-# Installed by Linux-MBP/scripts/30-mutter-primary.sh
+# Installed by Linux-MBP/scripts/30-mutter-primary.sh (+ D4)
+# Intel iGPU is mutter's primary GPU (the Radeon's eDP falsely reports "connected").
 SUBSYSTEM=="drm", ENV{DEVNAME}=="/dev/dri/card*", KERNELS=="0000:00:02.0", TAG+="mutter-device-preferred-primary"
+# Radeon (Polaris, GFX8): kernel 7.x advertises KMS modifiers for it, but Mesa
+# cannot allocate any of them (even LINEAR fails via gbm_bo_create_with_modifiers2),
+# so mutter's external-display (secondary GPU copy) buffers fail. Plain gbm_bo_create works.
+SUBSYSTEM=="drm", ENV{DEVNAME}=="/dev/dri/card*", KERNELS=="0000:01:00.0", TAG+="mutter-device-disable-kms-modifiers"

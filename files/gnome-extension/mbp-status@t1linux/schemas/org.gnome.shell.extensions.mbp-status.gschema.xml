@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.mbp-status" path="/org/gnome/shell/extensions/mbp-status/">
+    <key name="show-power" type="b">
+      <default>true</default>
+      <summary>Show power draw</summary>
+      <description>Battery draw in watts (on battery), charge rate or level (on the charger).</description>
+    </key>
+    <key name="show-battery-percent" type="b">
+      <default>false</default>
+      <summary>Show battery percentage next to the watts</summary>
+    </key>
+    <key name="show-cpu" type="b">
+      <default>true</default>
+      <summary>Show CPU usage</summary>
+    </key>
+    <key name="show-cpu-temp" type="b">
+      <default>false</default>
+      <summary>Show CPU temperature</summary>
+    </key>
+    <key name="show-gpu" type="b">
+      <default>true</default>
+      <summary>Show which GPU is in use</summary>
+      <description>iGPU while the dedicated GPU sleeps, dGPU while it is awake.</description>
+    </key>
+    <key name="show-gpu-load" type="b">
+      <default>false</default>
+      <summary>Show the load of the GPU in use</summary>
+    </key>
+    <key name="gpu-only-when-discrete" type="b">
+      <default>false</default>
+      <summary>Show the GPU only while the dedicated GPU is awake</summary>
+    </key>
+    <key name="highlight-discrete" type="b">
+      <default>true</default>
+      <summary>Colour the GPU label while the dedicated GPU is awake</summary>
+    </key>
+    <key name="interval" type="i">
+      <range min="1" max="10"/>
+      <default>2</default>
+      <summary>Update interval in seconds</summary>
+    </key>
+  </schema>
+</schemalist>
