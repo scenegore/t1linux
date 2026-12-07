@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Touch Bar
-Comment=Escape key and other Touch Bar options
+Comment=Touch Bar layout, themes, icons, notifications and Escape key
 Exec=gnome-extensions prefs t1-touchbar@t1linux
-Icon=preferences-desktop-keyboard
+Icon=t1linux-touchbar
 Categories=Settings;HardwareSettings;
-Keywords=touchbar;escape;esc;keyboard;t1;
+Keywords=touchbar;escape;esc;keyboard;t1;theme;notifications;control strip;

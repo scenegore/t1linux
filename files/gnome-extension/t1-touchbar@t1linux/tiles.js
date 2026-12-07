@@ -1,4 +1,4 @@
-// Renders Touch Bar tiles (symbolic icons and text) and sends each tile to
+// Renders Touch Bar tiles (icons and text) and sends each tile to
 // the renderer once per connection. Tiles are straight-alpha RGBA, tightly
 // packed, base64 in JSON.
 //
@@ -13,37 +13,7 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 
-const ICON_DIRS = [
-    GLib.build_filenamev([GLib.get_user_data_dir(), 'icons', 'Adwaita', 'symbolic']),
-    '/usr/share/icons/Adwaita/symbolic',
-];
 const MAX_CACHED_TEXT = 200;
-
-function findIcon(name) {
-    const file = `${name}.svg`;
-    for (const base of ICON_DIRS) {
-        const dir = Gio.File.new_for_path(base);
-        let children;
-        try {
-            children = dir.enumerate_children('standard::name,standard::type',
-                Gio.FileQueryInfoFlags.NONE, null);
-        } catch (e) {
-            continue;
-        }
-        let info;
-        while ((info = children.next_file(null))) {
-            if (info.get_file_type() !== Gio.FileType.DIRECTORY)
-                continue;
-            const candidate = GLib.build_filenamev([base, info.get_name(), file]);
-            if (GLib.file_test(candidate, GLib.FileTest.EXISTS)) {
-                children.close(null);
-                return candidate;
-            }
-        }
-        children.close(null);
-    }
-    return null;
-}
 
 // Packs a pixbuf into tight RGBA. `tint` replaces RGB (for symbolic icons).
 function pixbufToTile(pixbuf, tint) {
@@ -95,19 +65,19 @@ export class Tiles {
         this._sent.clear();
     }
 
-    icon(name, size = 36, tint = [242, 242, 242]) {
-        const key = `i:${name}:${size}:${tint.join(',')}`;
+    // An icon file at `size` px. `tint` (RGB) recolours a symbolic icon;
+    // null keeps a full-colour icon's own colours.
+    icon(path, size = 36, tint = null) {
+        const key = `i:${GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, path, -1).slice(0, 16)}:${size}:${tint?.join(',') ?? 'c'}`;
         return this._ensure(key, () => {
-            let path = this._iconPaths.get(name);
-            if (path === undefined) {
-                path = findIcon(name);
-                this._iconPaths.set(name, path);
-            }
-            if (!path)
-                return null;
-            const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(path, size, size);
+            const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, true);
             return pixbufToTile(pixbuf, tint);
         });
+    }
+
+    // Pixel width of a tile this object rendered (0 if unknown).
+    width(key) {
+        return this._cache.get(key)?.width ?? 0;
     }
 
     // One line of text, `maxWidth` px at most (ellipsized). Font follows the
