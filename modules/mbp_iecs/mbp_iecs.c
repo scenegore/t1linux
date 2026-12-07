@@ -30,7 +30,7 @@
 #define LC_SX_WAKE_MASK 0x7e			/* WOC WOD WODPC WODPD WOU4 WOP */
 #define LC_SX_SLP BIT(31)
 
-/* mirrors of drivers/thunderbolt/ctl.h (v6.19.10) */
+/* mirrors of drivers/thunderbolt/ctl.h (v6.19.10, unchanged in 7.3.8) */
 struct ctl_pkg_m { struct tb_ctl *ctl; void *buffer; struct ring_frame frame; };
 struct tb_cfg_result_m { u64 response_route; u32 response_port; int err; int tb_error; };
 struct tb_cfg_request_m {
@@ -61,7 +61,8 @@ static req_sync_fn p_sync;
 static u32 pts_resp[8];
 static u32 pts_eof, pts_size;
 struct tb_ctl;
-struct tb_nhi_m { spinlock_t lock; struct pci_dev *pdev; };
+/* 2nd field: struct pci_dev *pdev up to 6.19, struct device *dev (= &pdev->dev) in 7.x */
+struct tb_nhi_m { spinlock_t lock; void *pdev_or_dev; };
 struct tb_m { struct device dev; struct mutex lock; struct tb_nhi_m *nhi; struct tb_ctl *ctl; };
 struct tb_ctl_m { struct tb_nhi_m *nhi; };
 
@@ -105,7 +106,7 @@ static struct tb_m *get_tb(int side)
 	pci_dev_put(rp);
 	if (!dd) { pci_dev_put(pdev); return NULL; }
 	tb = container_of(dd, struct tb_m, dev);
-	if (!tb->nhi || !tb->ctl || tb->nhi->pdev != pdev ||
+	if (!tb->nhi || !tb->ctl || (tb->nhi->pdev_or_dev != pdev && tb->nhi->pdev_or_dev != &pdev->dev) ||
 	    ((struct tb_ctl_m *)tb->ctl)->nhi != tb->nhi) {
 		pr_err("mbp_iecs: struct tb layout check failed\n");
 		put_device(dd); pci_dev_put(pdev);
