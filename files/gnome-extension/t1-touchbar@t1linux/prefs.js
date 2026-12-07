@@ -1,18 +1,16 @@
 // Preferences: Escape on the Touch Bar or on the keyboard.
 //
-// The keyboard options are small XKB symbols shipped in xkb/ and installed
-// into ~/.config/xkb (libxkbcommon reads it; Mutter applies a changed
-// xkb-options list at once). Only options named t1linux:* are touched in
-// org.gnome.desktop.input-sources xkb-options, so other options survive.
+// The extension applies the keyboard options too (keyboard.js), so they
+// hold even when this window is never opened.
 
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
+import {applyKeyboard} from './keyboard.js';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-const MARKER = 't1linux';
 const ESCAPE_CHOICES = [
     ['none', 'Off'],
     ['grave', '` key (left of 1)'],
@@ -83,7 +81,7 @@ export default class T1TouchBarPreferences extends ExtensionPreferences {
             moveGrave.sensitive = key === 'grave';
             warning.visible = !settings.get_boolean('show-escape') && key === 'none';
             try {
-                this._applyKeyboard(key, settings.get_boolean('grave-to-lsgt'));
+                applyKeyboard(this.path, key, settings.get_boolean('grave-to-lsgt'));
                 error.visible = false;
             } catch (e) {
                 error.subtitle = e.message;
@@ -93,42 +91,5 @@ export default class T1TouchBarPreferences extends ExtensionPreferences {
         for (const key of ['show-escape', 'keyboard-escape', 'grave-to-lsgt'])
             settings.connect(`changed::${key}`, sync);
         sync();
-    }
-
-    _applyKeyboard(key, graveToLsgt) {
-        const wanted = [];
-        if (key === 'grave')
-            wanted.push(graveToLsgt ? 't1linux:grave_escape_lsgt' : 't1linux:grave_escape');
-        else if (key === 'caps')
-            wanted.push('t1linux:caps_escape');
-        if (wanted.length)
-            this._installXkb();
-
-        const input = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
-        const options = input.get_strv('xkb-options');
-        const next = [...options.filter(o => !o.startsWith(`${MARKER}:`)), ...wanted];
-        if (next.join(',') !== options.join(','))
-            input.set_strv('xkb-options', next);
-    }
-
-    // Copies the rules and symbols into ~/.config/xkb unless a rules file
-    // that is not ours already exists there.
-    _installXkb() {
-        const target = GLib.build_filenamev([GLib.get_user_config_dir(), 'xkb']);
-        for (const [dir, name] of [['rules', 'evdev'], ['symbols', 't1linux']]) {
-            const source = Gio.File.new_for_path(GLib.build_filenamev([this.path, 'xkb', dir, name]));
-            const dest = Gio.File.new_for_path(GLib.build_filenamev([target, dir, name]));
-            const [, bytes] = source.load_contents(null);
-            if (dest.query_exists(null)) {
-                const [, existing] = dest.load_contents(null);
-                const text = new TextDecoder().decode(existing);
-                if (text === new TextDecoder().decode(bytes))
-                    continue;
-                if (dir === 'rules' && !text.includes(`${MARKER}:`))
-                    throw new Error(`${dest.get_path()} already exists; add the t1linux options from ${source.get_path()} to it by hand`);
-            }
-            GLib.mkdir_with_parents(GLib.build_filenamev([target, dir]), 0o755);
-            dest.replace_contents(bytes, null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
-        }
     }
 }
