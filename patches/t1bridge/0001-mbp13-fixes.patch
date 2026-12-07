@@ -1,5 +1,5 @@
---- a/crates/t1-daemons/c/t1_seqpacket.c	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/c/t1_seqpacket.c	2026-12-07 12:33:22.644888530 +0100
+--- a/crates/t1-daemons/c/t1_seqpacket.c
++++ b/crates/t1-daemons/c/t1_seqpacket.c
 @@ -292,6 +292,30 @@
  	return T1_SEQPACKET_OK;
  }
@@ -31,8 +31,8 @@
  enum t1_seqpacket_status t1_seqpacket_accept(int listener_descriptor,
  	int *client_descriptor)
  {
---- a/crates/t1-daemons/c/t1_seqpacket.h	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/c/t1_seqpacket.h	2026-12-07 12:33:22.646073161 +0100
+--- a/crates/t1-daemons/c/t1_seqpacket.h
++++ b/crates/t1-daemons/c/t1_seqpacket.h
 @@ -69,6 +69,8 @@
   * Probe whether an activated listener has a queued connection without
   * blocking, accepting it, or consuming any connection or packet data.
@@ -42,8 +42,8 @@
  enum t1_seqpacket_status t1_seqpacket_listener_ready(
  	int listener_descriptor, int *ready);
  
---- a/crates/t1-daemons/src/auth_lifecycle.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/src/auth_lifecycle.rs	2026-12-05 23:51:03.454178768 +0100
+--- a/crates/t1-daemons/src/auth_lifecycle.rs
++++ b/crates/t1-daemons/src/auth_lifecycle.rs
 @@ -31,6 +31,16 @@
      ///
      /// Returns a redaction-safe recovery failure.
@@ -222,8 +222,8 @@
          }
      }
  
---- a/crates/t1-daemons/src/keybag_relay.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/src/keybag_relay.rs	2026-12-05 23:50:26.524415320 +0100
+--- a/crates/t1-daemons/src/keybag_relay.rs
++++ b/crates/t1-daemons/src/keybag_relay.rs
 @@ -15,6 +15,7 @@
  
  const IS_ACTIVE_ARGS: &[&str] = &["is-active", RELAY_UNIT];
@@ -307,8 +307,8 @@
              Self::Stop | Self::Query => ServiceState::Inactive,
          }
      }
---- a/crates/t1-daemons/src/sep_lifecycle.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/src/sep_lifecycle.rs	2026-12-05 23:50:26.519354706 +0100
+--- a/crates/t1-daemons/src/sep_lifecycle.rs
++++ b/crates/t1-daemons/src/sep_lifecycle.rs
 @@ -36,6 +36,16 @@
      ///
      /// Returns a redaction-safe control-plane failure.
@@ -337,8 +337,8 @@
  }
  
  /// Creates the protected `T1Bridge` keybag only when it is absent.
---- a/crates/t1-platform/src/ffi.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-platform/src/ffi.rs	2026-12-07 12:33:22.648006659 +0100
+--- a/crates/t1-platform/src/ffi.rs
++++ b/crates/t1-platform/src/ffi.rs
 @@ -320,6 +320,8 @@
          second_listener_descriptor: *mut c_int,
      ) -> c_int;
@@ -364,8 +364,8 @@
  #[cfg(feature = "seqpacket")]
  pub(super) fn accept(listener: RawFd) -> (c_int, Option<OwnedFd>) {
      let mut client = -1;
---- a/crates/t1-platform/src/seqpacket.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-platform/src/seqpacket.rs	2026-12-07 12:33:29.818820677 +0100
+--- a/crates/t1-platform/src/seqpacket.rs
++++ b/crates/t1-platform/src/seqpacket.rs
 @@ -365,6 +365,19 @@
          Ok(peer_closed)
      }
@@ -386,8 +386,8 @@
      /// Receives one complete packet without blocking.
      ///
      /// # Errors
---- a/crates/t1-platform/src/touchbar_io.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-platform/src/touchbar_io.rs	2026-12-05 22:48:54.992341518 +0100
+--- a/crates/t1-platform/src/touchbar_io.rs
++++ b/crates/t1-platform/src/touchbar_io.rs
 @@ -339,6 +339,13 @@
      F10,
      F11,
@@ -402,8 +402,8 @@
  }
  
  /// Exclusive ownership of the focused Escape/F1-F12 virtual keyboard.
---- a/crates/t1-touchbar/Cargo.toml	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/Cargo.toml	2026-12-07 12:15:13.599974321 +0100
+--- a/crates/t1-touchbar/Cargo.toml
++++ b/crates/t1-touchbar/Cargo.toml
 @@ -20,6 +20,9 @@
  required-features = ["provider-test-fixture"]
  
@@ -414,8 +414,8 @@
  t1-platform = { path = "../t1-platform", version = "=0.0.0", default-features = false, features = ["frame-memfd", "seqpacket"] }
  t1-touchbar-hw = { path = "../t1-touchbar-hw", version = "=0.0.0", default-features = false }
  
---- a/crates/t1-touchbar/src/builtin_renderer/tests/display_power.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/builtin_renderer/tests/display_power.rs	2026-12-06 00:00:23.058553587 +0100
+--- a/crates/t1-touchbar/src/builtin_renderer/tests/display_power.rs
++++ b/crates/t1-touchbar/src/builtin_renderer/tests/display_power.rs
 @@ -12,6 +12,7 @@
          volume: None,
          muted: false,
@@ -472,9 +472,9 @@
      ));
  }
  
---- a/crates/t1-touchbar/src/builtin_renderer/tests/idle_dim.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/builtin_renderer/tests/idle_dim.rs	2026-12-06 00:00:47.588207553 +0100
-@@ -0,0 +1,79 @@
+--- a/crates/t1-touchbar/src/builtin_renderer/tests/idle_dim.rs
++++ b/crates/t1-touchbar/src/builtin_renderer/tests/idle_dim.rs
+@@ -0,0 +1,137 @@
 +use super::*;
 +
 +fn idle_state(idle_secs: u64) -> DesktopState {
@@ -554,9 +554,67 @@
 +    at(&mut session, 10_000);
 +    assert_eq!(session.idle_level, IdleLevel::Active);
 +}
---- a/crates/t1-touchbar/src/builtin_renderer/tests/scene.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/builtin_renderer/tests/scene.rs	2026-12-07 12:41:14.893942850 +0100
-@@ -0,0 +1,234 @@
++
++fn presence(idle_secs: u64, display_off: bool) -> Option<Presence> {
++    Some(Presence {
++        idle: Duration::from_secs(idle_secs),
++        display_off,
++    })
++}
++
++#[test]
++fn ongoing_client_input_keeps_the_panel_lit_and_an_idle_report_counts_on() {
++    let mut session = session();
++    session.set_presence(presence(0, false)).expect("active");
++    at(&mut session, 500);
++    assert_eq!(session.idle_level, IdleLevel::Active);
++
++    // Idle reported 1 s after input stopped: dims 59 s later, not 60.
++    session.set_presence(presence(1, false)).expect("idle");
++    at(&mut session, 558);
++    assert_eq!(session.idle_level, IdleLevel::Active);
++    at(&mut session, 560);
++    assert_eq!(session.idle_level, IdleLevel::Dim);
++
++    // A provider poll during the idle stretch must not restart the clock.
++    session.now = Duration::from_secs(570);
++    session.set_desktop_state(DesktopState::default()).expect("provider poll");
++    at(&mut session, 575);
++    assert!(session.panel_dark());
++
++    session.set_presence(presence(0, false)).expect("input again");
++    assert_eq!(session.idle_level, IdleLevel::Active);
++}
++
++#[test]
++fn client_presence_overrides_provider_power_until_it_disconnects() {
++    let mut session = session();
++    let provider_off = DesktopState {
++        capabilities: DesktopCapabilities::DISPLAY_POWER,
++        display_off: true,
++        ..DesktopState::default()
++    };
++    session.set_desktop_state(provider_off).expect("provider says off");
++    assert!(session.display_off);
++
++    session.set_presence(presence(0, false)).expect("client says on");
++    assert!(!session.display_off);
++    session.set_desktop_state(provider_off).expect("stale provider poll");
++    assert!(!session.display_off);
++
++    session.set_presence(presence(0, true)).expect("screen blanked");
++    assert!(session.display_off);
++
++    session.set_presence(None).expect("client gone");
++    assert!(session.display_off, "provider reading applies again");
++    session
++        .set_desktop_state(DesktopState::default())
++        .expect("provider says on");
++    assert!(!session.display_off);
++}
+--- a/crates/t1-touchbar/src/builtin_renderer/tests/scene.rs
++++ b/crates/t1-touchbar/src/builtin_renderer/tests/scene.rs
+@@ -0,0 +1,236 @@
 +use super::*;
 +use crate::scene::{SceneDecoder, SceneUpdate};
 +
@@ -565,7 +623,7 @@
 +    let mut decoder = SceneDecoder::new(10, 130, 20);
 +    match decoder.decode(json.as_bytes()).expect("valid scene") {
 +        SceneUpdate::Scene(scene) => scene,
-+        SceneUpdate::Tiles => panic!("expected a scene"),
++        SceneUpdate::Tiles | SceneUpdate::Presence(_) => panic!("expected a scene"),
 +    }
 +}
 +
@@ -788,11 +846,13 @@
 +        .unwrap()
 +    {
 +        crate::scene::SceneUpdate::Scene(scene) => scene,
-+        crate::scene::SceneUpdate::Tiles => unreachable!(),
++        crate::scene::SceneUpdate::Tiles | crate::scene::SceneUpdate::Presence(_) => {
++            unreachable!()
++        }
 +    }
 +}
---- a/crates/t1-touchbar/src/builtin_renderer.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-07 14:26:17.916801676 +0100
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
 @@ -4,6 +4,7 @@
  use std::fmt;
  use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -801,7 +861,7 @@
  use std::thread;
  use std::time::{Duration, Instant};
  
-@@ -18,10 +19,15 @@
+@@ -18,14 +19,19 @@
      SubmitFrame, TapKeys, WireInputFrame,
  };
  
@@ -813,15 +873,21 @@
 +use crate::idle_dim::{IdleLevel, IdlePolicy};
 +use crate::local_strip::LocalStrip;
  use crate::overlay_state::{OverlayState, OverlayWatcher};
-+use crate::scene::{ItemKind, Scene, SceneItem, slider_value};
++use crate::scene::{ItemKind, Presence, Scene, SceneItem, slider_value};
 +use crate::strip_view::StripView;
  use crate::stock_slice::{
      FunctionKey, StepDirection, StockAction, StockBar, StockCapabilities, StockLevels,
  };
-@@ -38,6 +44,14 @@
+-use crate::touch_id_overlay::TouchIdOverlay;
++use crate::touch_id_overlay::{OverlayMotion, TouchIdOverlay};
+ 
+ const BUFFER_ID: u32 = 1;
+ const FIRST_FRAME_ID: u64 = 1;
+@@ -38,7 +44,17 @@
  const VOLUME_STEP_PERCENT: u8 = 6;
  const HOLD_REPEAT_DELAY: Duration = Duration::from_millis(350);
  const HOLD_REPEAT_INTERVAL: Duration = Duration::from_millis(90);
+-const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(150);
 +/// Downstream: black overlay opacity while the idle panel is dimmed.
 +const IDLE_DIM_ALPHA: u8 = 160;
 +/// Downstream: how long the loop may sleep on the touch socket when nothing
@@ -830,10 +896,13 @@
 +const IDLE_WAIT: Duration = Duration::from_millis(100);
 +const DARK_WAIT: Duration = Duration::from_millis(250);
 +const HOT_PERIOD: Duration = Duration::from_millis(600);
- const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(150);
++const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(250);
++/// Downstream: Touch ID prompt motion runs at 30 fps to bound its cost.
++const OVERLAY_FRAME: Duration = Duration::from_millis(33);
  const ENROLLMENT_PROGRESS_DURATION: Duration = Duration::from_millis(220);
  
-@@ -72,12 +86,13 @@
+ /// Static, redaction-safe failure from one hardware-service connection.
+@@ -72,12 +88,13 @@
  /// Runs the built-in renderer and reconnects forever with capped backoff.
  pub fn run_forever(provider_path: Option<&Path>) {
      let provider = provider_path.and_then(DesktopProvider::start);
@@ -848,7 +917,7 @@
          ) {
              eprintln!("t1-touchbar: {error}; reconnecting");
          }
-@@ -90,7 +105,61 @@
+@@ -90,7 +107,83 @@
      delay.saturating_mul(2).min(MAX_RECONNECT_DELAY)
  }
  
@@ -861,6 +930,10 @@
 +    link: Option<DesktopLink>,
 +    current: Option<u64>,
 +    scene: Option<Arc<Scene>>,
++    /// Downstream: the connected client's latest presence, and whether it
++    /// changed since [`Self::take_presence`].
++    presence: Option<Presence>,
++    presence_changed: bool,
 +}
 +
 +impl SceneLink {
@@ -880,6 +953,10 @@
 +                LinkUpdate::Connected(id) => {
 +                    self.current = Some(id);
 +                    changed |= self.scene.take().is_some();
++                    self.set_presence(None);
++                }
++                LinkUpdate::Presence(id, presence) if self.current == Some(id) => {
++                    self.set_presence(Some(presence));
 +                }
 +                LinkUpdate::Scene(id, scene) if self.current == Some(id) => {
 +                    self.scene = Some(scene);
@@ -888,11 +965,25 @@
 +                LinkUpdate::Disconnected(id) if self.current == Some(id) => {
 +                    self.current = None;
 +                    changed |= self.scene.take().is_some();
++                    self.set_presence(None);
 +                }
-+                LinkUpdate::Scene(..) | LinkUpdate::Disconnected(_) => {}
++                LinkUpdate::Scene(..) | LinkUpdate::Presence(..) | LinkUpdate::Disconnected(_) => {}
 +            }
 +        }
 +        changed.then(|| self.scene.clone())
++    }
++
++    fn set_presence(&mut self, presence: Option<Presence>) {
++        // Every report counts, even an unchanged one: an idle report restarts
++        // the idle clock from the reported value.
++        self.presence_changed |= presence.is_some() || self.presence.is_some();
++        self.presence = presence;
++    }
++
++    /// The presence to apply, when it changed: `Some(None)` means the client
++    /// stopped reporting and the provider's readings apply again.
++    fn take_presence(&mut self) -> Option<Option<Presence>> {
++        std::mem::take(&mut self.presence_changed).then_some(self.presence)
 +    }
 +
 +    fn send(&self, events: &[LinkEvent]) {
@@ -911,7 +1002,7 @@
      let NegotiatedConnection {
          mut connection,
          request_ids,
-@@ -105,10 +174,21 @@
+@@ -105,10 +198,29 @@
          stock_capabilities(features, ack.minor),
      )?;
      session.register(&connection)?;
@@ -921,6 +1012,7 @@
 +        dimensions.height(),
 +    );
 +    session.set_scene(scene_link.scene.clone());
++    session.set_presence(scene_link.presence)?;
      let overlay_watcher = OverlayWatcher::start();
      let clock = Instant::now();
  
@@ -929,11 +1021,18 @@
 +            session.set_scene(scene);
 +            session.submit_if_ready(&connection)?;
 +        }
++        if let Some(presence) = scene_link.take_presence() {
++            if let Some(provider) = provider {
++                provider.set_relaxed(presence.is_some());
++            }
++            session.set_presence(presence)?;
++            session.submit_if_ready(&connection)?;
++        }
 +        scene_link.send(&session.take_link_events());
          session.advance(clock.elapsed(), &connection, provider)?;
          if let Some(state) = provider.and_then(DesktopProvider::take_latest) {
              session.set_desktop_state(state)?;
-@@ -123,9 +203,10 @@
+@@ -123,9 +235,10 @@
              session.submit_if_ready(&connection)?;
          }
          if let Some(envelope) = connection.try_receive_service(Some(dimensions))? {
@@ -945,7 +1044,7 @@
          }
      }
  }
-@@ -190,6 +271,15 @@
+@@ -190,6 +303,15 @@
          }
      }
  
@@ -961,16 +1060,33 @@
      fn try_receive_service(
          &mut self,
          dimensions: Option<DisplayDimensions>,
-@@ -338,6 +428,8 @@
+@@ -337,7 +459,13 @@
+     hardware_capabilities: StockCapabilities,
      desktop_state: DesktopState,
      pending_desktop_state: Option<DesktopState>,
++    /// Downstream: the provider's latest reading, before presence overrides.
++    provider_state: DesktopState,
++    /// Downstream: client-reported presence and when it arrived.
++    presence: Option<(Presence, Duration)>,
      display_off: bool,
 +    idle: IdlePolicy,
 +    idle_level: IdleLevel,
      levels: StockLevels,
      touch_id: TouchIdOverlay,
      overlay_state: Option<OverlayState>,
-@@ -360,6 +452,13 @@
+@@ -346,6 +474,11 @@
+     overlay_start_opacity: u8,
+     overlay_target_opacity: u8,
+     overlay_last_update: Duration,
++    /// Downstream: prompt motion clocks (when it appeared, when its state
++    /// began) and the last motion frame, for a 30 fps cap.
++    overlay_shown_at: Duration,
++    overlay_state_at: Duration,
++    overlay_frame_at: Duration,
+     enrollment_progress: Option<u8>,
+     enrollment_progress_start: u16,
+     enrollment_progress_visual: u16,
+@@ -360,6 +493,13 @@
      next_frame_id: u64,
      request_ids: RequestIds,
      pending: BTreeMap<u32, PendingRequest>,
@@ -984,7 +1100,7 @@
  }
  
  impl RendererSession {
-@@ -380,6 +479,12 @@
+@@ -380,6 +520,12 @@
          let stock = StockBar::new(dimensions.width(), dimensions.height(), capabilities)
              .map_err(|_| BuiltinRendererError::Negotiation)?;
          let input = InputInterpreter::new(dimensions, stock)?;
@@ -997,16 +1113,29 @@
          Ok(Self {
              dimensions,
              stride,
-@@ -389,6 +494,8 @@
+@@ -388,7 +534,11 @@
+             hardware_capabilities: capabilities,
              desktop_state: DesktopState::default(),
              pending_desktop_state: None,
++            provider_state: DesktopState::default(),
++            presence: None,
              display_off: false,
 +            idle: IdlePolicy::default(),
 +            idle_level: IdleLevel::Active,
              levels: StockLevels::default(),
              touch_id,
              overlay_state: None,
-@@ -411,9 +518,141 @@
+@@ -397,6 +547,9 @@
+             overlay_start_opacity: 0,
+             overlay_target_opacity: 0,
+             overlay_last_update: Duration::ZERO,
++            overlay_shown_at: Duration::ZERO,
++            overlay_state_at: Duration::ZERO,
++            overlay_frame_at: Duration::ZERO,
+             enrollment_progress: None,
+             enrollment_progress_start: 0,
+             enrollment_progress_visual: 0,
+@@ -411,9 +564,142 @@
              next_frame_id: FIRST_FRAME_ID,
              request_ids,
              pending: BTreeMap::new(),
@@ -1127,6 +1256,7 @@
 +            || self.local.as_ref().is_some_and(LocalStrip::busy)
 +            || !self.input.is_idle()
 +            || self.overlay_opacity != self.overlay_target_opacity
++            || self.overlay_moving()
 +            || self.enrollment_progress_visual != self.enrollment_progress_target
 +            || self.now < self.hot_until;
 +        if busy {
@@ -1148,7 +1278,7 @@
      fn register(&mut self, connection: &HardwareConnection) -> Result<(), BuiltinRendererError> {
          let request_id = self.allocate_request(PendingRequest::Register)?;
          let message = Envelope {
-@@ -572,6 +811,15 @@
+@@ -572,6 +858,15 @@
          &mut self,
          mut frame: WireInputFrame,
      ) -> Result<InputOutcome, BuiltinRendererError> {
@@ -1164,7 +1294,7 @@
          if self.display_off || self.input.wait_for_touch_release {
              self.input.wait_for_touch_release = frame.contacts.iter().any(|contact| contact.tip);
              frame.contacts.clear();
-@@ -688,6 +936,7 @@
+@@ -688,6 +983,7 @@
                  dispatch_desktop(provider, DesktopAction::MediaNext);
                  Ok(())
              }
@@ -1172,7 +1302,7 @@
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -741,7 +990,7 @@
+@@ -741,10 +1037,11 @@
      }
  
      fn render(&mut self) -> Result<(), BuiltinRendererError> {
@@ -1181,7 +1311,11 @@
              self.frame.as_mut_slice().fill(0);
              return Ok(());
          }
-@@ -753,9 +1002,23 @@
++        let motion = self.overlay_motion();
+         let mut frame = Xrgb8888Frame::new(
+             self.dimensions.width(),
+             self.dimensions.height(),
+@@ -753,11 +1050,32 @@
          )
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
@@ -1189,10 +1323,14 @@
 -            .render_pressed(&mut frame, fn_visible, self.levels, self.input.pressed())
 -            .map_err(|_| BuiltinRendererError::Frame)?;
 +        match (&self.active, fn_visible) {
-+            (Some(_), false) => {
-+                self.stock
-+                    .render_escape_only(&mut frame, self.input.pressed())
-+                    .map_err(|_| BuiltinRendererError::Frame)?;
++            (Some(scene), false) => {
++                if scene.escape {
++                    self.stock
++                        .render_escape_only(&mut frame, self.input.pressed())
++                        .map_err(|_| BuiltinRendererError::Frame)?;
++                } else {
++                    frame.clear(crate::stock_slice::BACKGROUND);
++                }
 +                let finger = self.input.slider_finger();
 +                self.view.render(
 +                    &mut frame,
@@ -1206,11 +1344,26 @@
 +                .map_err(|_| BuiltinRendererError::Frame)?,
 +        }
          if self.overlay_opacity > 0 {
-             let left = self.stock.escape_right();
+-            let left = self.stock.escape_right();
++            let left = match &self.active {
++                Some(scene) if !scene.escape && !fn_visible => 0,
++                _ => self.stock.escape_right(),
++            };
              if left < self.dimensions.width() {
-@@ -785,7 +1048,45 @@
+                 frame
+                     .blend_rectangle(
+@@ -778,14 +1096,60 @@
+             }
+         }
+         self.touch_id
+-            .render_with_progress(
++            .render_animated(
+                 &mut frame,
+                 self.overlay_visual_state,
+                 (self.overlay_visual_state == Some(OverlayState::Enrollment))
                      .then_some(self.enrollment_progress_visual),
                  self.overlay_opacity,
++                motion,
              )
 -            .map_err(|_| BuiltinRendererError::Frame)
 +            .map_err(|_| BuiltinRendererError::Frame)?;
@@ -1243,6 +1396,13 @@
 +    /// Downstream: applies the inactivity level, redrawing on change and
 +    /// dropping touches when the panel goes dark.
 +    fn update_idle_level(&mut self) {
++        // Desktop input the client reports as ongoing keeps the panel lit.
++        if self
++            .presence
++            .is_some_and(|(presence, _)| presence.idle.is_zero())
++        {
++            self.idle.note_activity(self.now);
++        }
 +        let level = self.idle.level(self.now);
 +        if level == self.idle_level {
 +            return;
@@ -1255,7 +1415,20 @@
      }
  
      fn set_overlay(&mut self, state: Option<OverlayState>, progress: Option<u8>) {
-@@ -830,13 +1131,36 @@
+@@ -814,6 +1178,12 @@
+             match state {
+                 Some(state) => {
+                     self.input.cancel_repeat();
++                    if self.overlay_opacity == 0 {
++                        self.overlay_shown_at = self.now;
++                    }
++                    if self.overlay_visual_state != Some(state) {
++                        self.overlay_state_at = self.now;
++                    }
+                     self.overlay_visual_state = Some(state);
+                     self.overlay_target_opacity = u8::MAX;
+                 }
+@@ -830,17 +1200,60 @@
          provider: Option<&DesktopProvider>,
      ) -> Result<(), BuiltinRendererError> {
          self.now = now;
@@ -1265,6 +1438,10 @@
 +        }
 +        self.update_idle_level();
          self.advance_overlay_fade(now);
++        if self.overlay_moving() && now.saturating_sub(self.overlay_frame_at) >= OVERLAY_FRAME {
++            self.overlay_frame_at = now;
++            self.dirty = true;
++        }
          self.advance_enrollment_progress(now);
 -        if !self.display_off
 +        if !self.panel_dark()
@@ -1294,10 +1471,57 @@
          }
          self.submit_if_ready(connection)
      }
-@@ -889,6 +1213,11 @@
+ 
++    fn overlay_motion(&self) -> OverlayMotion {
++        OverlayMotion::at(
++            self.now.saturating_sub(self.overlay_shown_at),
++            self.now.saturating_sub(self.overlay_state_at),
++        )
++    }
++
++    /// Downstream: the prompt is on screen and still animating.
++    fn overlay_moving(&self) -> bool {
++        self.overlay_opacity > 0
++            && !self.panel_dark()
++            && self
++                .overlay_visual_state
++                .is_some_and(|state| self.overlay_motion().moving(state))
++    }
++
+     fn advance_overlay_fade(&mut self, now: Duration) {
+         if self.overlay_opacity == self.overlay_target_opacity {
+             return;
+@@ -889,6 +1302,38 @@
      }
  
      fn set_desktop_state(&mut self, state: DesktopState) -> Result<(), BuiltinRendererError> {
++        self.provider_state = state;
++        self.apply_effective_state()
++    }
++
++    /// Downstream: client presence replaces the provider's idle and display
++    /// readings until the client disconnects (`None`).
++    fn set_presence(&mut self, presence: Option<Presence>) -> Result<(), BuiltinRendererError> {
++        self.presence = presence.map(|presence| (presence, self.now));
++        self.apply_effective_state()
++    }
++
++    fn apply_effective_state(&mut self) -> Result<(), BuiltinRendererError> {
++        let mut state = self.provider_state;
++        if let Some((presence, arrived)) = self.presence {
++            // A reported idle time ages from its arrival; zero (input ongoing)
++            // stays zero until the next report.
++            state.idle = Some(if presence.idle.is_zero() {
++                Duration::ZERO
++            } else {
++                presence.idle + self.now.saturating_sub(arrived)
++            });
++            state.display_off = presence.display_off;
++        }
++        self.update_desktop_state(state)
++    }
++
++    fn update_desktop_state(&mut self, state: DesktopState) -> Result<(), BuiltinRendererError> {
 +        // Downstream: idle time feeds the inactivity policy only; it changes on
 +        // every poll and must not count as a layout change.
 +        self.idle.note_desktop_idle(self.now, state.idle);
@@ -1306,7 +1530,7 @@
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -902,6 +1231,10 @@
+@@ -902,6 +1347,10 @@
              if self.levels.volume != state.volume || self.levels.muted != state.muted {
                  self.levels.volume = state.volume;
                  self.levels.muted = state.muted;
@@ -1317,7 +1541,7 @@
                  self.dirty = true;
              }
              return Ok(());
-@@ -935,6 +1268,11 @@
+@@ -935,6 +1384,11 @@
          self.input.set_stock(stock);
          self.levels.volume = state.volume;
          self.levels.muted = state.muted;
@@ -1329,7 +1553,7 @@
          self.desktop_state = state;
          self.pending_desktop_state = None;
          self.dirty = true;
-@@ -1018,6 +1356,19 @@
+@@ -1018,6 +1472,19 @@
      pressed: Option<StockAction>,
      repeat: Option<RepeatState>,
      suppress_tap: Option<StockAction>,
@@ -1349,7 +1573,7 @@
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -1042,9 +1393,148 @@
+@@ -1042,9 +1509,148 @@
              pressed: None,
              repeat: None,
              suppress_tap: None,
@@ -1379,7 +1603,7 @@
 +        let Some(scene) = &self.scene else {
 +            return self.stock.action_at(contact, false);
 +        };
-+        if self.stock.action_at(contact, false) == Some(StockAction::Escape) {
++        if scene.escape && self.stock.action_at(contact, false) == Some(StockAction::Escape) {
 +            return Some(StockAction::Escape);
 +        }
 +        scene.hit(contact.x(), contact.y()).map(StockAction::Scene)
@@ -1498,7 +1722,7 @@
      const fn fn_pressed(&self) -> bool {
          self.fn_pressed
      }
-@@ -1053,6 +1543,16 @@
+@@ -1053,6 +1659,16 @@
          self.pressed
      }
  
@@ -1515,7 +1739,7 @@
      fn is_idle(&self) -> bool {
          !self.wait_for_touch_release && self.gestures.is_idle()
      }
-@@ -1096,7 +1596,7 @@
+@@ -1096,7 +1712,7 @@
                      .touch_id
                      .covers_contact(**contact, overlay_state, self.fn_pressed)
              })
@@ -1524,7 +1748,7 @@
          redraw |= self.pressed != pressed;
          if self.pressed != pressed {
              if pressed.is_none()
-@@ -1106,7 +1606,7 @@
+@@ -1106,7 +1722,7 @@
                  self.suppress_tap = Some(repeat.action);
              }
              self.repeat = pressed
@@ -1533,7 +1757,7 @@
                  .map(|action| RepeatState {
                      action,
                      next_at: now.saturating_add(HOLD_REPEAT_DELAY),
-@@ -1128,6 +1628,9 @@
+@@ -1128,6 +1744,9 @@
                  self.repeat = None;
                  self.suppress_tap = None;
              }
@@ -1543,7 +1767,7 @@
              let cancels =
                  self.touch_id
                      .cancellation_for_gesture(gesture, overlay_state, self.fn_pressed);
-@@ -1150,7 +1653,14 @@
+@@ -1150,7 +1769,14 @@
              {
                  continue;
              }
@@ -1559,7 +1783,7 @@
                  continue;
              };
              if self.suppress_tap == Some(action) {
-@@ -1184,6 +1694,7 @@
+@@ -1184,6 +1810,7 @@
      }
  
      fn cancel_touches(&mut self) {
@@ -1567,7 +1791,7 @@
          self.wait_for_touch_release |= !self.gestures.is_idle();
          self.gestures.cancel_all();
          self.pressed = None;
-@@ -1224,13 +1735,19 @@
+@@ -1224,13 +1851,19 @@
          StockAction::Function(FunctionKey::F10) => KeyCode::F10,
          StockAction::Function(FunctionKey::F11) => KeyCode::F11,
          StockAction::Function(FunctionKey::F12) => KeyCode::F12,
@@ -1593,7 +1817,7 @@
      })
  }
  
-@@ -1240,6 +1757,8 @@
+@@ -1240,6 +1873,8 @@
      use std::os::unix::net::UnixStream;
  
      mod display_power;
@@ -1602,7 +1826,7 @@
  
      fn dimensions() -> DisplayDimensions {
          DisplayDimensions::new(130, 20).expect("valid synthetic dimensions")
-@@ -1411,6 +1930,7 @@
+@@ -1411,6 +2046,7 @@
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -1610,7 +1834,7 @@
          };
          session
              .set_desktop_state(state)
-@@ -1454,6 +1974,7 @@
+@@ -1454,6 +2090,7 @@
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -1618,7 +1842,7 @@
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2005,7 @@
+@@ -1484,6 +2121,7 @@
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -1626,9 +1850,9 @@
          };
          session
              .set_desktop_state(state)
---- a/crates/t1-touchbar/src/desktop_link.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/desktop_link.rs	2026-12-07 12:18:42.805947644 +0100
-@@ -0,0 +1,282 @@
+--- a/crates/t1-touchbar/src/desktop_link.rs
++++ b/crates/t1-touchbar/src/desktop_link.rs
+@@ -0,0 +1,288 @@
 +//! Downstream: the local socket a desktop scene client connects to.
 +//!
 +//! The renderer listens on `$XDG_RUNTIME_DIR/t1bridge/touchbar.sock` inside a
@@ -1649,7 +1873,7 @@
 +
 +use serde_json::json;
 +
-+use crate::scene::{Scene, SceneDecoder, SceneUpdate};
++use crate::scene::{Presence, Scene, SceneDecoder, SceneUpdate};
 +
 +const MAX_LINE: u64 = 4 * 1024 * 1024;
 +const WRITE_TIMEOUT: Duration = Duration::from_millis(50);
@@ -1660,6 +1884,7 @@
 +pub enum LinkUpdate {
 +    Connected(u64),
 +    Scene(u64, Arc<Scene>),
++    Presence(u64, Presence),
 +    Disconnected(u64),
 +}
 +
@@ -1864,6 +2089,11 @@
 +        }
 +        match decoder.decode(&line) {
 +            Ok(SceneUpdate::Tiles) => {}
++            Ok(SceneUpdate::Presence(presence)) => {
++                if sender.send(LinkUpdate::Presence(id, presence)).is_err() {
++                    return;
++                }
++            }
 +            Ok(SceneUpdate::Scene(scene)) => {
 +                if sender.send(LinkUpdate::Scene(id, scene)).is_err() {
 +                    return;
@@ -1911,9 +2141,30 @@
 +        assert!(lines[2].contains("\"dx\":-12"));
 +    }
 +}
---- a/crates/t1-touchbar/src/desktop_provider.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/desktop_provider.rs	2026-12-06 00:00:58.409389987 +0100
-@@ -36,11 +36,14 @@
+--- a/crates/t1-touchbar/src/desktop_provider.rs
++++ b/crates/t1-touchbar/src/desktop_provider.rs
+@@ -12,6 +12,7 @@
+ use std::process::{Child, Command, ExitStatus, Stdio};
+ use std::sync::{
+     Arc, Condvar, Mutex,
++    atomic::{AtomicBool, Ordering},
+     mpsc::{self, Receiver, TryRecvError},
+ };
+ use std::thread;
+@@ -24,6 +25,12 @@
+ const STATUS_OUTPUT_LIMIT: usize = 128;
+ const CALL_DEADLINE: Duration = Duration::from_millis(500);
+ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
++/// Downstream: poll interval while the desktop client reports presence
++/// itself; the provider then only supplies volume, mute and media, which it
++/// caches for this long anyway.
++const RELAXED_STATUS_INTERVAL: Duration = Duration::from_secs(10);
++/// Downstream: after an action, re-poll soon so the result is confirmed.
++const ACTION_REFRESH: Duration = Duration::from_millis(500);
+ const WAIT_INTERVAL: Duration = Duration::from_millis(5);
+ const ACTION_QUEUE_CAPACITY: usize = 16;
+ 
+@@ -36,11 +43,14 @@
      pub const NOTIFICATION: Self = Self(4);
      pub const LEVEL_FEEDBACK: Self = Self(8);
      pub const DISPLAY_POWER: Self = Self(16);
@@ -1929,7 +2180,7 @@
  
      #[must_use]
      pub const fn contains(self, capability: Self) -> bool {
-@@ -64,6 +67,9 @@
+@@ -64,6 +74,9 @@
      /// True only while a provider advertising display power reports the
      /// desktop display off. An absent or failed provider never blanks.
      pub display_off: bool,
@@ -1939,7 +2190,80 @@
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -440,21 +446,19 @@
+@@ -141,6 +154,7 @@
+ pub struct DesktopProvider {
+     actions: Arc<ActionMailbox>,
+     states: Receiver<DesktopState>,
++    relaxed: Arc<AtomicBool>,
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -163,16 +177,27 @@
+         let (state_sender, state_receiver) = mpsc::channel();
+         let actions = Arc::new(ActionMailbox::default());
+         let worker_actions = Arc::clone(&actions);
++        let relaxed = Arc::new(AtomicBool::new(false));
++        let worker_relaxed = Arc::clone(&relaxed);
+         thread::Builder::new()
+             .name("t1-desktop-provider".into())
+-            .spawn(move || provider_worker(&path, &worker_actions, &state_sender))
++            .spawn(move || {
++                provider_worker(&path, &worker_actions, &state_sender, &worker_relaxed);
++            })
+             .ok()?;
+         Some(Self {
+             actions,
+             states: state_receiver,
++            relaxed,
+         })
+     }
+ 
++    /// Downstream: polls every 10 s instead of every second while the
++    /// desktop client reports idle and display power itself.
++    pub fn set_relaxed(&self, relaxed: bool) {
++        self.relaxed.store(relaxed, Ordering::Relaxed);
++    }
++
+     /// Returns the newest available status and discards superseded snapshots.
+     #[must_use]
+     pub fn take_latest(&self) -> Option<DesktopState> {
+@@ -225,7 +250,12 @@
+     }
+ }
+ 
+-fn provider_worker(path: &Path, actions: &ActionMailbox, states: &mpsc::Sender<DesktopState>) {
++fn provider_worker(
++    path: &Path,
++    actions: &ActionMailbox,
++    states: &mpsc::Sender<DesktopState>,
++    relaxed: &AtomicBool,
++) {
+     let mut available = None;
+     loop {
+         let state = if let Ok(state) = query_status(path) {
+@@ -242,7 +272,12 @@
+             return;
+         }
+ 
+-        let refresh_at = Instant::now() + STATUS_INTERVAL;
++        let mut refresh_at = Instant::now()
++            + if relaxed.load(Ordering::Relaxed) {
++                RELAXED_STATUS_INTERVAL
++            } else {
++                STATUS_INTERVAL
++            };
+         loop {
+             let Some(action) = take_action(actions, refresh_at) else {
+                 if actions.queue.lock().is_ok_and(|queue| queue.closed) {
+@@ -253,6 +288,7 @@
+             if run_action(path, ProviderOperation::Desktop(action)).is_err() {
+                 report_availability(&mut available, false);
+             }
++            refresh_at = refresh_at.min(Instant::now() + ACTION_REFRESH);
+         }
+     }
+ }
+@@ -440,21 +476,19 @@
  fn parse_status(output: &[u8]) -> Result<DesktopState, DesktopProviderError> {
      let text = std::str::from_utf8(output).map_err(|_| DesktopProviderError::Status)?;
      let fields: Vec<_> = text.split_ascii_whitespace().collect();
@@ -1974,7 +2298,7 @@
      if magic != STATUS_MAGIC || version != STATUS_VERSION {
          return Err(DesktopProviderError::Status);
      }
-@@ -482,19 +486,32 @@
+@@ -482,19 +516,32 @@
      // The display field exists exactly when display power is advertised, so
      // a minor-zero renderer keeps rejecting the bit and a minor-zero provider
      // keeps sending five fields.
@@ -2014,7 +2338,7 @@
      })
  }
  
-@@ -524,6 +541,7 @@
+@@ -524,6 +571,7 @@
                  volume: Some(42),
                  muted: true,
                  display_off: false,
@@ -2022,7 +2346,7 @@
              })
          );
          assert_eq!(
-@@ -533,11 +551,30 @@
+@@ -533,11 +581,30 @@
                  volume: None,
                  muted: false,
                  display_off: false,
@@ -2053,7 +2377,7 @@
      fn status_parser_reads_display_power_only_when_advertised() {
          assert_eq!(
              parse_status(b"T1BRIDGE-DESKTOP 1 17 42 0 0\n"),
-@@ -546,6 +583,7 @@
+@@ -546,6 +613,7 @@
                  volume: Some(42),
                  muted: false,
                  display_off: true,
@@ -2061,7 +2385,7 @@
              })
          );
          assert_eq!(
-@@ -555,6 +593,7 @@
+@@ -555,6 +623,7 @@
                  volume: None,
                  muted: false,
                  display_off: false,
@@ -2069,8 +2393,24 @@
              })
          );
          for invalid in [
---- a/crates/t1-touchbar/src/framebuffer.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/framebuffer.rs	2026-12-07 12:17:07.830886336 +0100
+@@ -619,6 +688,7 @@
+         let provider = DesktopProvider {
+             actions: Arc::new(ActionMailbox::default()),
+             states: state_receiver,
++            relaxed: Arc::new(AtomicBool::new(false)),
+         };
+ 
+         assert!(provider.dispatch(DesktopAction::SetVolume(20)));
+@@ -639,6 +709,7 @@
+         let provider = DesktopProvider {
+             actions: Arc::new(ActionMailbox::default()),
+             states: state_receiver,
++            relaxed: Arc::new(AtomicBool::new(false)),
+         };
+ 
+         assert!(provider.dispatch(DesktopAction::SetVolume(20)));
+--- a/crates/t1-touchbar/src/framebuffer.rs
++++ b/crates/t1-touchbar/src/framebuffer.rs
 @@ -117,6 +117,11 @@
          self.stride
      }
@@ -2083,8 +2423,8 @@
      /// Borrows the complete encoded frame for later submission.
      #[must_use]
      pub fn as_bytes(&self) -> &[u8] {
---- a/crates/t1-touchbar/src/glyphs.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/glyphs.rs	2026-12-07 13:16:36.977007093 +0100
+--- a/crates/t1-touchbar/src/glyphs.rs
++++ b/crates/t1-touchbar/src/glyphs.rs
 @@ -0,0 +1,476 @@
 +//! Downstream: macOS-style Control Strip glyphs, drawn as vectors.
 +//!
@@ -2562,8 +2902,8 @@
 +    }
 +}
 +
---- a/crates/t1-touchbar/src/idle_dim.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/idle_dim.rs	2026-12-06 00:00:32.712986334 +0100
+--- a/crates/t1-touchbar/src/idle_dim.rs
++++ b/crates/t1-touchbar/src/idle_dim.rs
 @@ -0,0 +1,118 @@
 +//! Downstream: macOS-style Touch Bar inactivity dimming.
 +//!
@@ -2683,8 +3023,8 @@
 +        assert_eq!(policy.level(secs(210)), IdleLevel::Dim);
 +    }
 +}
---- a/crates/t1-touchbar/src/lib.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/lib.rs	2026-12-07 13:16:10.671041095 +0100
+--- a/crates/t1-touchbar/src/lib.rs
++++ b/crates/t1-touchbar/src/lib.rs
 @@ -1,14 +1,21 @@
  //! Unprivileged Touch Bar rendering and optional desktop integration.
  
@@ -2707,9 +3047,9 @@
  pub mod stock_slice;
 +mod strip_view;
  pub mod touch_id_overlay;
---- a/crates/t1-touchbar/src/local_strip.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/local_strip.rs	2026-12-07 13:12:39.775313715 +0100
-@@ -0,0 +1,703 @@
+--- a/crates/t1-touchbar/src/local_strip.rs
++++ b/crates/t1-touchbar/src/local_strip.rs
+@@ -0,0 +1,707 @@
 +//! Downstream: the built-in macOS-style Control Strip.
 +//!
 +//! Shown whenever no desktop client (the GNOME Shell extension) is connected:
@@ -3118,7 +3458,11 @@
 +        }
 +        let generation = self.generation;
 +        self.generation = self.generation.wrapping_add(1).max(FIRST_GENERATION);
-+        self.scene = Some(Arc::new(Scene { generation, items }));
++        self.scene = Some(Arc::new(Scene {
++            generation,
++            items,
++            escape: true,
++        }));
 +    }
 +
 +    fn item(&self, id: &str, x: u32, width: u32, symbol: Symbol) -> SceneItem {
@@ -3413,8 +3757,8 @@
 +
 +
 +
---- a/crates/t1-touchbar/src/paint.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/paint.rs	2026-12-07 13:16:36.979007091 +0100
+--- a/crates/t1-touchbar/src/paint.rs
++++ b/crates/t1-touchbar/src/paint.rs
 @@ -0,0 +1,620 @@
 +//! Downstream: analytic antialiased vector painting.
 +//!
@@ -4036,9 +4380,9 @@
 +        assert_eq!(pixels[(10 * 20 + 16) * 4], 200);
 +    }
 +}
---- a/crates/t1-touchbar/src/scene.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/scene.rs	2026-12-07 12:59:00.394355759 +0100
-@@ -0,0 +1,542 @@
+--- a/crates/t1-touchbar/src/scene.rs
++++ b/crates/t1-touchbar/src/scene.rs
+@@ -0,0 +1,622 @@
 +//! Downstream: desktop-supplied scene for the area right of Escape.
 +//!
 +//! A desktop client (the GNOME Shell extension) owns the layout logic and
@@ -4049,6 +4393,7 @@
 +
 +use std::collections::HashMap;
 +use std::sync::Arc;
++use std::time::Duration;
 +
 +use base64::Engine;
 +use serde::Deserialize;
@@ -4116,6 +4461,9 @@
 +pub struct Scene {
 +    pub generation: u32,
 +    pub items: Vec<SceneItem>,
++    /// Downstream: false when the client hides the Escape key and owns the
++    /// whole bar (Escape then lives on the keyboard).
++    pub escape: bool,
 +}
 +
 +#[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4161,6 +4509,13 @@
 +    },
 +    Scene {
 +        items: Vec<WireItem>,
++        #[serde(default = "default_true")]
++        escape: bool,
++    },
++    /// Downstream: desktop input idle and display power, sent on change.
++    Presence {
++        idle_ms: u64,
++        display_off: bool,
 +    },
 +}
 +
@@ -4211,7 +4566,24 @@
 +    Tiles,
 +    /// A new complete scene is ready.
 +    Scene(Arc<Scene>),
++    /// Downstream: the client reported desktop presence.
++    Presence(Presence),
 +}
++
++/// Downstream: desktop presence reported by the connected client. It replaces
++/// the provider's idle and display-power readings while the client is
++/// connected, so they arrive as events instead of a once-a-second poll.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct Presence {
++    /// Input idle time when sent; zero means input is ongoing until the next
++    /// presence message.
++    pub idle: Duration,
++    pub display_off: bool,
++}
++
++/// Presence idle values are clamped to a day: beyond the dim and off delays
++/// the exact value no longer matters.
++const MAX_PRESENCE_IDLE: Duration = Duration::from_secs(86_400);
 +
 +/// Per-connection decoder: owns the tile cache and the client area.
 +pub struct SceneDecoder {
@@ -4266,22 +4638,34 @@
 +                }
 +                Ok(SceneUpdate::Tiles)
 +            }
-+            WireMessage::Scene { items } => {
++            WireMessage::Scene { items, escape } => {
 +                if items.len() > MAX_ITEMS {
 +                    return Err(SceneError::TooMany);
 +                }
++                let left = if escape { self.left } else { 0 };
 +                let items = items
 +                    .into_iter()
-+                    .map(|item| self.item(item))
++                    .map(|item| self.item(item, left))
 +                    .collect::<Result<Vec<_>, _>>()?;
 +                let generation = self.next_generation;
 +                self.next_generation = self.next_generation.wrapping_add(1).max(1);
-+                Ok(SceneUpdate::Scene(Arc::new(Scene { generation, items })))
++                Ok(SceneUpdate::Scene(Arc::new(Scene {
++                    generation,
++                    items,
++                    escape,
++                })))
 +            }
++            WireMessage::Presence {
++                idle_ms,
++                display_off,
++            } => Ok(SceneUpdate::Presence(Presence {
++                idle: Duration::from_millis(idle_ms).min(MAX_PRESENCE_IDLE),
++                display_off,
++            })),
 +        }
 +    }
 +
-+    fn item(&self, item: WireItem) -> Result<SceneItem, SceneError> {
++    fn item(&self, item: WireItem, left: u32) -> Result<SceneItem, SceneError> {
 +        if item.id.is_empty() || item.id.len() > MAX_ID_LENGTH {
 +            return Err(SceneError::Malformed);
 +        }
@@ -4302,7 +4686,7 @@
 +            .x
 +            .checked_add(item.width)
 +            .ok_or(SceneError::OutOfBounds)?;
-+        if item.width == 0 || item.x < self.left || right > self.width {
++        if item.width == 0 || item.x < left || right > self.width {
 +            return Err(SceneError::OutOfBounds);
 +        }
 +        let tile = match item.tile {
@@ -4490,8 +4874,32 @@
 +    fn scene(decoder: &mut SceneDecoder, json: &str) -> Arc<Scene> {
 +        match decoder.decode(json.as_bytes()).unwrap() {
 +            SceneUpdate::Scene(scene) => scene,
-+            SceneUpdate::Tiles => panic!("expected a scene"),
++            SceneUpdate::Tiles | SceneUpdate::Presence(_) => panic!("expected a scene"),
 +        }
++    }
++
++    #[test]
++    fn presence_messages_decode_clamped_and_strict() {
++        let mut decoder = SceneDecoder::new(167, 2_170, 60);
++        let Ok(SceneUpdate::Presence(presence)) =
++            decoder.decode(br#"{"type":"presence","idle_ms":1500,"display_off":true}"#)
++        else {
++            panic!("presence");
++        };
++        assert_eq!(presence.idle, Duration::from_millis(1_500));
++        assert!(presence.display_off);
++        let Ok(SceneUpdate::Presence(presence)) = decoder
++            .decode(br#"{"type":"presence","idle_ms":18446744073709551615,"display_off":false}"#)
++        else {
++            panic!("huge idle");
++        };
++        assert_eq!(presence.idle, MAX_PRESENCE_IDLE);
++        assert!(
++            decoder
++                .decode(br#"{"type":"presence","idle_ms":0,"display_off":false,"x":1}"#)
++                .is_err()
++        );
++        assert!(decoder.decode(br#"{"type":"presence","idle_ms":0}"#).is_err());
 +    }
 +
 +    #[test]
@@ -4516,6 +4924,22 @@
 +        assert_eq!(scene.hit(700.0, 30.0).map(|hit| hit.index), Some(2));
 +        assert_eq!(scene.hit(1_050.0, 30.0), None);
 +        assert_eq!(scene.hit(100.0, 30.0), None);
++    }
++
++    #[test]
++    fn scene_without_escape_may_use_the_escape_area() {
++        let mut decoder = decoder();
++        let line = r#"{"type":"scene","items":[{"id":"a","x":0,"width":100}]}"#;
++        assert!(matches!(
++            decoder.decode(line.as_bytes()),
++            Err(SceneError::OutOfBounds)
++        ));
++        let scene = scene(
++            &mut decoder,
++            r#"{"type":"scene","escape":false,"items":[{"id":"a","x":0,"width":100}]}"#,
++        );
++        assert!(!scene.escape);
++        assert!(scene.hit(50.0, 30.0).is_some());
 +    }
 +
 +    #[test]
@@ -4581,8 +5005,8 @@
 +        );
 +    }
 +}
---- a/crates/t1-touchbar/src/stock_labels.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/stock_labels.rs	2026-12-07 14:24:12.989091936 +0100
+--- a/crates/t1-touchbar/src/stock_labels.rs
++++ b/crates/t1-touchbar/src/stock_labels.rs
 @@ -1,4 +1,5 @@
 -// Generated from Inter Medium 4.1 (SIL OFL 1.1); do not edit by hand.
 +// Generated from Adwaita Sans Regular (an Inter derivative, SIL OFL 1.1) at a
@@ -5417,9 +5841,9 @@
 +    height: 22,
      pixels: F12_PIXELS,
  };
---- a/crates/t1-touchbar/src/stock_slice.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/stock_slice.rs	2026-12-07 14:26:34.351819812 +0100
-@@ -13,7 +13,16 @@
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -13,22 +13,31 @@
  const FUNCTION_SLOT_COUNT: u32 = 13;
  const PLATE_Y: u32 = 0;
  const PLATE_HEIGHT: u32 = 60;
@@ -5435,9 +5859,10 @@
 +const FUNCTION_RIGHT: u32 = 2_151;
 +const FUNCTION_GAP: u32 = 16;
  
- const BACKGROUND: Rgb = Rgb {
+-const BACKGROUND: Rgb = Rgb {
++pub(crate) const BACKGROUND: Rgb = Rgb {
      red: 0,
-@@ -21,14 +30,14 @@
+     green: 0,
      blue: 0,
  };
  const PLATE: Rgb = Rgb {
@@ -5599,9 +6024,9 @@
 +
 +
 +
---- a/crates/t1-touchbar/src/strip_view.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/strip_view.rs	2026-12-07 13:16:36.976007095 +0100
-@@ -0,0 +1,564 @@
+--- a/crates/t1-touchbar/src/strip_view.rs
++++ b/crates/t1-touchbar/src/strip_view.rs
+@@ -0,0 +1,568 @@
 +//! Downstream: macOS-style look and animation for scenes right of Escape.
 +//!
 +//! Scenes are immutable layouts; this view turns a change of scene into
@@ -6075,7 +6500,11 @@
 +    }
 +
 +    fn scene(generation: u32, items: Vec<SceneItem>) -> Arc<Scene> {
-+        Arc::new(Scene { generation, items })
++        Arc::new(Scene {
++            generation,
++            items,
++            escape: true,
++        })
 +    }
 +
 +    fn ms(value: u64) -> Duration {
@@ -6166,8 +6595,280 @@
 +        assert_eq!(at(100, 30), 0, "outside");
 +    }
 +}
---- a/crates/t1-touchbar-hw/c/t1_touchbar_uinput.c	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar-hw/c/t1_touchbar_uinput.c	2026-12-05 22:48:54.992024990 +0100
+--- a/crates/t1-touchbar/src/touch_id_overlay.rs
++++ b/crates/t1-touchbar/src/touch_id_overlay.rs
+@@ -1,6 +1,9 @@
+ //! Renderer-owned cosmetic Touch ID status beside the physical sensor.
+ 
++use std::time::Duration;
++
+ use crate::framebuffer::{FramebufferError, Rectangle, Rgb, Xrgb8888Frame};
++use crate::paint::{self, Op, Shape, pt};
+ use crate::gesture::Gesture;
+ use crate::overlay_labels;
+ use crate::overlay_state::OverlayState;
+@@ -38,6 +41,85 @@
+     blue: 64,
+ };
+ 
++/// Downstream: macOS-style prompt motion. `shown` is the time since the
++/// prompt appeared, `in_state` the time since its current state began; `None`
++/// draws the prompt at rest (tests, static callers).
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub struct OverlayMotion {
++    pub timing: Option<(Duration, Duration)>,
++}
++
++/// Entrance: label and arrow slide in from the right while fading in.
++const ENTRANCE: f32 = 0.30;
++const ENTRANCE_SLIDE: f32 = 24.0;
++/// The arrow nudges toward the sensor once per cycle while waiting.
++const NUDGE_CYCLE: f32 = 1.6;
++const NUDGE_LENGTH: f32 = 0.9;
++const NUDGE_DISTANCE: f32 = 7.0;
++/// A retry shakes the label like the macOS password field.
++const SHAKE: f32 = 0.45;
++const SHAKE_DISTANCE: f32 = 10.0;
++const SHAKE_FREQUENCY: f32 = 4.5;
++
++impl OverlayMotion {
++    #[must_use]
++    pub const fn at(shown: Duration, in_state: Duration) -> Self {
++        Self {
++            timing: Some((shown, in_state)),
++        }
++    }
++
++    /// Whether `state` still moves at this point (the renderer keeps
++    /// drawing frames while it does).
++    #[must_use]
++    pub fn moving(self, state: OverlayState) -> bool {
++        let Some((shown, in_state)) = self.timing else {
++            return false;
++        };
++        shown.as_secs_f32() < ENTRANCE
++            || waiting(state)
++            || (state == OverlayState::Retry && in_state.as_secs_f32() < SHAKE)
++    }
++
++    /// Horizontal offsets in native px: (label, arrow).
++    fn offsets(self, state: OverlayState) -> (f32, f32) {
++        let Some((shown, in_state)) = self.timing else {
++            return (0.0, 0.0);
++        };
++        let entrance = {
++            let t = (shown.as_secs_f32() / ENTRANCE).min(1.0);
++            ENTRANCE_SLIDE * (1.0 - t).powi(3)
++        };
++        let t = in_state.as_secs_f32();
++        let shake = if state == OverlayState::Retry && t < SHAKE {
++            SHAKE_DISTANCE
++                * (1.0 - t / SHAKE)
++                * (t * SHAKE_FREQUENCY * std::f32::consts::TAU).sin()
++        } else {
++            0.0
++        };
++        let nudge = if waiting(state) && shown.as_secs_f32() >= ENTRANCE {
++            let phase = (shown.as_secs_f32() - ENTRANCE) % NUDGE_CYCLE;
++            if phase < NUDGE_LENGTH {
++                NUDGE_DISTANCE * (phase / NUDGE_LENGTH * std::f32::consts::PI).sin().powi(2)
++            } else {
++                0.0
++            }
++        } else {
++            0.0
++        };
++        (entrance + shake, entrance + nudge)
++    }
++}
++
++/// States that wait for a finger on the sensor.
++const fn waiting(state: OverlayState) -> bool {
++    matches!(
++        state,
++        OverlayState::Authenticate | OverlayState::Approve | OverlayState::Retry
++    )
++}
++
+ /// Pure layout for the cosmetic state shared by the built-in and custom bars.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct TouchIdOverlay {
+@@ -90,6 +172,29 @@
+         progress_per_mille: Option<u16>,
+         opacity: u8,
+     ) -> Result<(), FramebufferError> {
++        self.render_animated(
++            frame,
++            state,
++            progress_per_mille,
++            opacity,
++            OverlayMotion::default(),
++        )
++    }
++
++    /// Downstream: [`Self::render_with_progress`] with prompt motion.
++    ///
++    /// # Errors
++    ///
++    /// Returns an error if the frame geometry changed or bounded drawing fails.
++    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
++    pub fn render_animated(
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        state: Option<OverlayState>,
++        progress_per_mille: Option<u16>,
++        opacity: u8,
++        motion: OverlayMotion,
++    ) -> Result<(), FramebufferError> {
+         if frame.width() != self.width || frame.height() != self.height {
+             return Err(FramebufferError::InvalidGeometry);
+         }
+@@ -114,7 +219,18 @@
+         if label_width == 0 {
+             return Ok(());
+         }
++        let scale_factor = self.height as f32 / NATIVE_HEIGHT as f32;
++        let (label_shift, arrow_shift) = motion.offsets(state);
+         let label_left = label_right - label_width;
++        // Whole-pixel label motion keeps the text mask crisp; clamp so the
++        // label never leaves the overlay's own area.
++        let label_left = (i64::from(label_left)
++            + (label_shift * scale_factor).round() as i64)
++            .clamp(
++                i64::from(bounds.x),
++                i64::from(self.width.saturating_sub(label_width)),
++            );
++        let label_left = u32::try_from(label_left).unwrap_or(bounds.x);
+         stock_art::draw_label_with_opacity(
+             frame,
+             Rectangle {
+@@ -167,7 +283,29 @@
+             } else {
+                 FOREGROUND
+             },
+-        )
++        )?;
++        if state != OverlayState::Success {
++            // Antialiased, so it can glide in sub-pixel steps.
++            let right = self.width as f32 - NATIVE_RIGHT_MARGIN as f32 * scale_factor
++                + arrow_shift * scale_factor;
++            let left = right - NATIVE_ARROW_WIDTH as f32 * scale_factor;
++            let cy = self.height as f32 / 2.0;
++            let head = 8.0 * scale_factor;
++            let r = 0.9 * scale_factor;
++            let tip = pt(right, cy);
++            paint::paint(
++                frame,
++                &[
++                    (Shape::Segment { a: pt(left, cy), b: tip, r }, Op::Add),
++                    (Shape::Segment { a: pt(right - head, cy - head), b: tip, r }, Op::Add),
++                    (Shape::Segment { a: pt(right - head, cy + head), b: tip, r }, Op::Add),
++                ],
++                FOREGROUND,
++                f32::from(opacity) / 255.0,
++                Some(paint::RectF::from_rectangle(bounds)),
++            );
++        }
++        Ok(())
+     }
+ 
+     #[must_use]
+@@ -284,15 +422,9 @@
+                     scale_factor,
+                 )
+             } else {
+-                arrow_contains(
+-                    sample_x,
+-                    sample_y,
+-                    arrow_left,
+-                    arrow_width,
+-                    center_y,
+-                    scale_factor,
+-                ) || (cancellable(state)
+-                    && cancel_contains(sample_x, sample_y, cancel_center, center_y, scale_factor))
++                // The arrow is painted separately (antialiased, animated).
++                cancellable(state)
++                    && cancel_contains(sample_x, sample_y, cancel_center, center_y, scale_factor)
+             };
+             if covered {
+                 let index = usize::try_from(u64::from(y) * u64::from(bounds.width) + u64::from(x))
+@@ -304,29 +436,6 @@
+     mask
+ }
+ 
+-fn arrow_contains(x: f64, y: f64, left: f64, width: f64, center_y: f64, scale: f64) -> bool {
+-    let right = left + width;
+-    line_contains(x, y, left, center_y, right, center_y, 0.9 * scale)
+-        || line_contains(
+-            x,
+-            y,
+-            right - 8.0 * scale,
+-            center_y - 8.0 * scale,
+-            right,
+-            center_y,
+-            0.9 * scale,
+-        )
+-        || line_contains(
+-            x,
+-            y,
+-            right,
+-            center_y,
+-            right - 8.0 * scale,
+-            center_y + 8.0 * scale,
+-            0.9 * scale,
+-        )
+-}
+-
+ fn cancel_contains(x: f64, y: f64, center_x: f64, center_y: f64, scale: f64) -> bool {
+     let dx = x - center_x;
+     let dy = y - center_y;
+@@ -406,6 +515,44 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    fn ms(value: u64) -> Duration {
++        Duration::from_millis(value)
++    }
++
++    #[test]
++    fn prompt_motion_enters_nudges_shakes_and_settles() {
++        let still = OverlayMotion::default();
++        assert_eq!(still.offsets(OverlayState::Authenticate), (0.0, 0.0));
++        assert!(!still.moving(OverlayState::Authenticate));
++
++        let (label, arrow) = OverlayMotion::at(ms(0), ms(0)).offsets(OverlayState::Success);
++        assert!((label - ENTRANCE_SLIDE).abs() < 1e-3 && (arrow - ENTRANCE_SLIDE).abs() < 1e-3);
++        assert!(!OverlayMotion::at(ms(400), ms(400)).moving(OverlayState::Success));
++
++        // Waiting prompts keep nudging the arrow, never the label.
++        assert!(OverlayMotion::at(ms(10_000), ms(10_000)).moving(OverlayState::Authenticate));
++        for t in (300..3_000).step_by(50) {
++            let (label, arrow) =
++                OverlayMotion::at(ms(t), ms(t)).offsets(OverlayState::Authenticate);
++            assert!(label.abs() < 1e-3 && (0.0..=NUDGE_DISTANCE + 1e-3).contains(&arrow));
++        }
++
++        // A retry shakes the label and stops shaking.
++        let shaking = (0..450)
++            .step_by(10)
++            .map(|t| OverlayMotion::at(ms(5_000), ms(t)).offsets(OverlayState::Retry).0.abs())
++            .fold(0.0_f32, f32::max);
++        assert!(shaking > SHAKE_DISTANCE / 2.0);
++        assert!(
++            OverlayMotion::at(ms(5_000), ms(500))
++                .offsets(OverlayState::Retry)
++                .0
++                .abs()
++                < 1e-3
++        );
++    }
++
+     use crate::gesture::DisplayContact;
+     use crate::stock_slice::{StockBar, StockCapabilities, StockLevels};
+ 
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_uinput.c
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_uinput.c
 @@ -13,11 +13,11 @@
  #include <sys/stat.h>
  #include <unistd.h>
@@ -6249,8 +6950,8 @@
  	}
  	return result;
  }
---- a/crates/t1-touchbar-hw/c/t1_touchbar_uinput.h	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar-hw/c/t1_touchbar_uinput.h	2026-12-05 22:48:54.983246805 +0100
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_uinput.h
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_uinput.h
 @@ -17,11 +17,19 @@
  	T1_TOUCHBAR_KEY_F10,
  	T1_TOUCHBAR_KEY_F11,
@@ -6272,8 +6973,8 @@
  enum t1_touchbar_io_status t1_touchbar_uinput_create(
  	struct t1_touchbar_uinput **device);
  
---- a/crates/t1-touchbar-hw/src/service.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar-hw/src/service.rs	2026-12-05 22:48:54.994538087 +0100
+--- a/crates/t1-touchbar-hw/src/service.rs
++++ b/crates/t1-touchbar-hw/src/service.rs
 @@ -976,6 +976,13 @@
          KeyCode::F10 => TouchBarKey::F10,
          KeyCode::F11 => TouchBarKey::F11,
@@ -6288,8 +6989,8 @@
      }
  }
  
---- a/crates/t1-touchbar-hw/src/wire.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar-hw/src/wire.rs	2026-12-05 22:48:54.993703796 +0100
+--- a/crates/t1-touchbar-hw/src/wire.rs
++++ b/crates/t1-touchbar-hw/src/wire.rs
 @@ -234,6 +234,13 @@
      F10 = 68,
      F11 = 87,
@@ -6318,15 +7019,15 @@
              _ => return None,
          })
      }
---- a/kernel/appletbdrm-t1/Makefile	2026-09-21 00:02:03.000000000 +0200
-+++ b/kernel/appletbdrm-t1/Makefile	2026-12-05 16:21:32.256301285 +0100
+--- a/kernel/appletbdrm-t1/Makefile
++++ b/kernel/appletbdrm-t1/Makefile
 @@ -1,3 +1,4 @@
 +ccflags-y += -include $(src)/../t1_compat_619.h
  KDIR ?= /lib/modules/$(shell uname -r)/build
  
  .PHONY: all clean test sanitize
---- a/kernel/t1_compat_619.h	1970-01-01 01:00:00.000000000 +0100
-+++ b/kernel/t1_compat_619.h	2026-12-05 16:21:32.250201930 +0100
+--- a/kernel/t1_compat_619.h
++++ b/kernel/t1_compat_619.h
 @@ -0,0 +1,19 @@
 +/* Local Fedora 6.19 backport: allocation helpers added in Linux 7.0. */
 +#ifndef T1_COMPAT_619_H
@@ -6347,8 +7048,8 @@
 +#define kmalloc_objs(obj, n, ...) kmalloc_array((n), sizeof(obj), __t1_gfp(__VA_ARGS__))
 +#endif
 +#endif
---- a/kernel/uvcvideo-t1/Makefile	2026-09-21 00:02:03.000000000 +0200
-+++ b/kernel/uvcvideo-t1/Makefile	2026-12-05 16:21:34.839567463 +0100
+--- a/kernel/uvcvideo-t1/Makefile
++++ b/kernel/uvcvideo-t1/Makefile
 @@ -1,3 +1,4 @@
 +ccflags-y += -include $(src)/../t1_compat_619.h
  # SPDX-License-Identifier: GPL-2.0

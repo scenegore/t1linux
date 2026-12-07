@@ -1,0 +1,9 @@
+// t1linux: keyboard options for the T1 Touch Bar extension. Installed by its
+// preferences window into ~/.config/xkb/rules/evdev. Safe to delete when the
+// Escape options are off.
+! include %S/evdev
+
+! option = symbols
+  t1linux:grave_escape = +t1linux(grave_escape)
+  t1linux:grave_escape_lsgt = +t1linux(grave_escape_lsgt)
+  t1linux:caps_escape = +t1linux(caps_escape)

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.t1-touchbar" path="/org/gnome/shell/extensions/t1-touchbar/">
+    <key name="show-escape" type="b">
+      <default>true</default>
+      <summary>Show the Escape key on the Touch Bar</summary>
+      <description>When off, the Control Strip may use the whole bar. Escape still shows while Fn is held.</description>
+    </key>
+    <key name="keyboard-escape" type="s">
+      <choices>
+        <choice value="none"/>
+        <choice value="grave"/>
+        <choice value="caps"/>
+      </choices>
+      <default>'none'</default>
+      <summary>Keyboard key that types Escape</summary>
+      <description>none, grave (the key left of 1) or caps (Caps Lock).</description>
+    </key>
+    <key name="grave-to-lsgt" type="b">
+      <default>true</default>
+      <summary>Move ` and ~ to the key next to Left Shift</summary>
+      <description>Only used with keyboard-escape=grave. ISO keyboards have an extra key next to Left Shift that the US layout fills with a duplicate of &lt; and &gt;.</description>
+    </key>
+  </schema>
+</schemalist>

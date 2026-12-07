@@ -1,0 +1,21 @@
+// t1linux: Escape on the keyboard, for a Touch Bar without an Escape key.
+
+// The key left of 1 types Escape; Shift+it still types ~.
+partial modifier_keys
+xkb_symbols "grave_escape" {
+    key <TLDE> { [ Escape, asciitilde ] };
+};
+
+// The key left of 1 is only Escape (so Shift+Escape works); ` and ~ move to
+// the ISO key next to Left Shift.
+partial modifier_keys
+xkb_symbols "grave_escape_lsgt" {
+    key <TLDE> { type[Group1] = "ONE_LEVEL", symbols[Group1] = [ Escape ] };
+    key <LSGT> { type[Group1] = "TWO_LEVEL", symbols[Group1] = [ grave, asciitilde ] };
+};
+
+// Caps Lock types Escape.
+partial modifier_keys
+xkb_symbols "caps_escape" {
+    include "capslock(escape)"
+};

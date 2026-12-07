@@ -47,8 +47,20 @@ For eduroam and other WPA2-Enterprise networks, `install.sh` enables `mbp-wifi-a
 ## 4. Audio (CS8409)
 
 Install [snd_hda_macbookpro](https://github.com/davidjo/snd_hda_macbookpro) with DKMS, after
-applying `patches/snd_hda_macbookpro/0001-reinit-speaker-amps-after-s3.patch` (speakers are
-silent after S3 without it).
+applying, in order (run `patch -p1` in the snd_hda_macbookpro source directory):
+
+- `patches/snd_hda_macbookpro/0001-reinit-speaker-amps-after-s3.patch`: without it the speakers
+  are silent after S3
+- `patches/snd_hda_macbookpro/0002-headset-mic-stream.patch`: without it recording stops
+  completely while a headset with a mic (e.g. EarPods) is plugged in
+- `patches/snd_hda_macbookpro/0003-headset-mic-jack-and-gain.patch`: without it the system never
+  switches to the headset mic (the "Mic Jack" always reads unplugged) and the headset mic is
+  about 30 dB too quiet. Gain can be changed with the module options `headset_mic_volume`
+  (-97..12 dB, default 12) and `headset_mic_boost` (+20 dB, default on)
+
+`install.sh` also enables `mbp-audio-jackfix` for every user. The driver sets up the mic only
+when a recording starts, so after a plug change during a recording the service briefly reopens
+the input (playback continues).
 
 ## 5. Touch Bar, Touch ID, camera (T1)
 
@@ -66,8 +78,10 @@ silent after S3 without it).
    The greeter shows the renderer's built-in Control Strip (GNOME loads no extensions there).
    Desktop integration: install `files/bin/t1bridge-gnome-provider` to `/usr/local/libexec/`
    and `files/systemd/user/t1-touchbar.service.d/` to `/etc/systemd/user/`, and copy
-   `files/gnome-extension/t1-touchbar@t1linux` to `~/.local/share/gnome-shell/extensions/`
-   (log out once, then `gnome-extensions enable t1-touchbar@t1linux`).
+   `files/gnome-extension/t1-touchbar@t1linux` to `~/.local/share/gnome-shell/extensions/`,
+   run `glib-compile-schemas` on its `schemas/` folder, copy
+   `files/applications/t1linux-touchbar-settings.desktop` to `~/.local/share/applications/`
+   (the **Touch Bar** settings entry), log out once, then `gnome-extensions enable t1-touchbar@t1linux`.
 7. `authselect enable-feature with-fingerprint`, then enrol with `fprintd-enroll`.
 8. `systemctl enable mbp-t1-sleep.service` (the installer does this if t1bridge is present).
 

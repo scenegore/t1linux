@@ -30,15 +30,16 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 - Internal panel on Intel, external monitors on USB-C, monitor attached at power-on
 - All four USB-C ports: data, charging, hotplug
 - Keyboard (incl. ISO), backlight, touchpad and gestures
-- Touch Bar (also on the login screen and after sleep), Touch ID enrolment
-- Speakers (also after sleep), Wi-Fi 2.4 + 5 GHz (also after sleep)
+- Touch Bar (also on the login screen and after sleep), Touch ID enrolment, Touch ID for sudo and unlock
+- Touch Bar settings (app grid → **Touch Bar**): hide the Escape key and use the ` key (left of 1) or Caps Lock as Escape instead
+- Speakers (also after sleep), headphone jack, internal mic, headset (EarPods) mic, Wi-Fi 2.4 + 5 GHz (also after sleep)
 - eduroam and other WPA2-Enterprise networks (see [Wi-Fi: eduroam](#wi-fi-eduroam-and-wpa2-enterprise))
 
 **Works, still needs a longer or hand test**
 
 - Thunderbolt chips powered off on battery when nothing is plugged in (saves ~1.4 W)
-- Touch ID for login / sudo / unlock, palm rejection
-- Headphone jack, microphones, HDMI/DP audio, FaceTime camera in apps, Bluetooth pairing and audio
+- Touch ID at the lock screen right after sleep, palm rejection (no problems so far)
+- HDMI/DP audio, FaceTime camera in apps, Bluetooth pairing and audio
 - Thunderbolt 3 devices (docks, eGPUs): no device to test with
 
 **Not working / not done**
