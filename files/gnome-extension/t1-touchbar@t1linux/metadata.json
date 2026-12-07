@@ -1,0 +1,7 @@
+{
+  "uuid": "t1-touchbar@t1linux",
+  "name": "T1 Touch Bar",
+  "description": "macOS-style Touch Bar for 2016-2017 MacBook Pros with the T1 chip, driven by the t1bridge renderer: collapsed and expanded Control Strip, brightness and volume sliders.",
+  "shell-version": ["50"],
+  "url": "https://github.com/scenegore/t1linux"
+}

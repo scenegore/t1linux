@@ -1,0 +1,116 @@
+#!/bin/bash
+# T1Bridge desktop provider v1 for GNOME/PipeWire.
+# Capabilities: 1 audio (wpctl), 2 media (MPRIS via gdbus, only when a player
+# exists), 4 notification (notify-send), 16 display power (Mutter PowerSaveMode),
+# 32 input idle ms (Mutter IdleMonitor; drives macOS-style Touch Bar dim/off).
+# Called as: <provider> v1 <operation> [arg]. Must answer within 500 ms.
+set -u
+[ "${1:-}" = v1 ] || exit 2
+op=${2:-}; arg=${3:-}
+SINK=@DEFAULT_AUDIO_SINK@
+T="timeout 0.3"
+
+mpris_players() {
+    $T gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.ListNames 2>/dev/null |
+        grep -o "org\.mpris\.MediaPlayer2\.[^']*"
+}
+
+# Prefer a player that is currently Playing, else the first one.
+mpris_target() {
+    local p first=""
+    for p in $(mpris_players); do
+        [ -z "$first" ] && first=$p
+        if $T gdbus call --session --dest "$p" --object-path /org/mpris/MediaPlayer2 \
+            --method org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player PlaybackStatus \
+            2>/dev/null | grep -q "'Playing'"; then
+            echo "$p"; return
+        fi
+    done
+    [ -n "$first" ] && echo "$first"
+}
+
+mpris_call() {
+    local p; p=$(mpris_target) || true
+    [ -n "$p" ] || exit 1
+    $T gdbus call --session --dest "$p" --object-path /org/mpris/MediaPlayer2 \
+        --method "org.mpris.MediaPlayer2.Player.$1" >/dev/null
+}
+
+# Sets vol (0..100) and mute (0/1) from `wpctl get-volume` output.
+read_volume() {
+    local v=${1#Volume: } whole frac
+    v=${v%% *}
+    whole=${v%%.*}; frac=${v#*.}00; frac=${frac:0:2}
+    [[ "$whole$frac" =~ ^[0-9]+$ ]] || { vol=-; mute=-; return; }
+    vol=$((10#$whole * 100 + 10#$frac)); [ "$vol" -gt 100 ] && vol=100
+    case "$1" in *MUTED*) mute=1 ;; *) mute=0 ;; esac
+}
+
+# Forces the next status call to re-read volume and players.
+expire_cache() { rm -f "${XDG_RUNTIME_DIR:-/tmp}/t1bridge-provider-audio"; }
+
+case "$op" in
+status)
+    # Battery: this runs every second. Volume (wpctl, ~50 ms) and the MPRIS
+    # player list change rarely and Touch Bar volume changes reach the
+    # renderer directly, so they are re-read at most every SLOW_S seconds
+    # (and right after set-volume / toggle-mute). Only display power and idle
+    # time, which decide how fast the bar wakes, are read every call.
+    # Bash builtins only on the cached path: no date/stat/awk processes.
+    caps=4; vol=-; mute=-; mpris=0
+    cache=${XDG_RUNTIME_DIR:-/tmp}/t1bridge-provider-audio
+    SLOW_S=10
+    printf -v now '%(%s)T' -1
+    ts=0; cvol=-; cmute=-; cmpris=0
+    [ -f "$cache" ] && read -r ts cvol cmute cmpris < "$cache" 2>/dev/null
+    [[ "$ts" =~ ^[0-9]+$ ]] || ts=0
+    if [ $((now - ts)) -ge $SLOW_S ]; then
+        if out=$($T wpctl get-volume $SINK 2>/dev/null); then
+            read_volume "$out"
+        elif [ $((now - ts)) -le $((SLOW_S * 2)) ]; then
+            # wpctl can briefly exceed the timeout (e.g. right after a mute
+            # while PipeWire plays the feedback sound): keep the last value.
+            vol=$cvol; mute=$cmute
+        fi
+        [ -n "$(mpris_players | head -1)" ] && mpris=1
+        echo "$now $vol $mute $mpris" > "$cache" 2>/dev/null
+    else
+        vol=$cvol; mute=$cmute; mpris=$cmpris
+    fi
+    [ "$vol" != - ] && caps=$((caps | 1))
+    [ "$mpris" = 1 ] && caps=$((caps | 2))
+    disp=""
+    if ps=$($T gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig \
+        --method org.freedesktop.DBus.Properties.Get org.gnome.Mutter.DisplayConfig PowerSaveMode 2>/dev/null); then
+        case "$ps" in
+            *"<0>"*) disp=1 ;;
+            *"<1>"*|*"<2>"*|*"<3>"*) disp=0 ;;
+        esac
+    fi
+    extra=""
+    if [ -n "$disp" ]; then caps=$((caps | 16)); extra=" $disp"; fi
+    if idle=$($T gdbus call --session --dest org.gnome.Mutter.IdleMonitor \
+        --object-path /org/gnome/Mutter/IdleMonitor/Core \
+        --method org.gnome.Mutter.IdleMonitor.GetIdletime 2>/dev/null); then
+        idle=${idle#*uint64 }; idle=${idle%%,*}
+        if [[ "$idle" =~ ^[0-9]{1,15}$ ]]; then caps=$((caps | 32)); extra="$extra $idle"; fi
+    fi
+    echo "T1BRIDGE-DESKTOP 1 $caps $vol $mute$extra"
+    ;;
+set-volume)
+    [[ "$arg" =~ ^[0-9]{1,3}$ ]] && [ "$arg" -le 100 ] || exit 2
+    $T wpctl set-volume $SINK "${arg}%" || exit 1
+    [ "$arg" -gt 0 ] && $T wpctl set-mute $SINK 0
+    expire_cache
+    exit 0
+    ;;
+toggle-mute)      $T wpctl set-mute $SINK toggle; r=$?; expire_cache; exit $r ;;
+media-previous)   mpris_call Previous ;;
+media-play-pause) mpris_call PlayPause ;;
+media-next)       mpris_call Next ;;
+notify-renderer-fallback)
+    $T notify-send -a "Touch Bar" "Touch Bar" "Custom renderer ${arg#selection-}; using the built-in Touch Bar." ;;
+*) exit 2 ;;
+esac
