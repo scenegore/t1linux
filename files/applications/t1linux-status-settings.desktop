@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Status Bar
+Comment=Choose what the top bar shows: watts, CPU, which GPU is in use
+Exec=gnome-extensions prefs mbp-status@t1linux
+Icon=utilities-system-monitor
+Categories=Settings;HardwareSettings;
+Keywords=watts;power;battery;cpu;gpu;radeon;dgpu;igpu;status;

@@ -46,6 +46,13 @@ for f in "$here"/files/systemd/mbp-tb-sleep.service.d/*.conf; do   # timeout + p
     run install -D -m 0644 "$f" /etc/systemd/system/mbp-tb-sleep.service.d/$(basename "$f"); done
 for f in "$here"/files/systemd/user/*.service; do                 # per-user services
     run install -D -m 0644 "$f" /etc/systemd/user/$(basename "$f"); done
+for f in "$here"/files/systemd/user/t1-touchbar.service.d/*.conf; do   # GNOME provider
+    run install -D -m 0644 "$f" /etc/systemd/user/t1-touchbar.service.d/$(basename "$f"); done
+# t1-touchbar is PartOf=graphical-session.target, so logging out stops it; when the user
+# manager survives the logout, only graphical-session.target restarts on the next login.
+run install -d /etc/systemd/user/graphical-session.target.wants
+run ln -sf /usr/lib/systemd/user/t1-touchbar.service \
+    /etc/systemd/user/graphical-session.target.wants/t1-touchbar.service
 run install -D -m 0755 "$here"/files/system-sleep/mbp-suspend-stamp /usr/lib/systemd/system-sleep/mbp-suspend-stamp
 for f in "$here"/files/udev/*.rules; do
     case $(basename "$f") in 39-usbmuxd.rules) continue ;; esac   # only with t1bridge, see docs

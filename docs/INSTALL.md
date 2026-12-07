@@ -90,6 +90,12 @@ the input (playback continues).
    (the **Touch Bar** settings entry), log out once, then `gnome-extensions enable t1-touchbar@t1linux`.
 7. `authselect enable-feature with-fingerprint`, then enrol with `fprintd-enroll`.
 8. `systemctl enable mbp-t1-sleep.service` (the installer does this if t1bridge is present).
+9. Optional top bar status (battery watts, CPU usage and temperature, iGPU/dGPU in use; never
+   wakes the Radeon): copy `files/gnome-extension/mbp-status@t1linux` to
+   `~/.local/share/gnome-shell/extensions/`, run `glib-compile-schemas` on its `schemas/` folder,
+   copy `files/applications/t1linux-status-settings.desktop` to `~/.local/share/applications/`
+   (the **Status Bar** settings entry, choose what is shown), log out once, then
+   `gnome-extensions enable mbp-status@t1linux`.
 
 ## 6. Keyboard layout
 

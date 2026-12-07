@@ -87,8 +87,30 @@ export class FingerprintRecovery {
             return null;
         if (prompt._entry?.get_text())
             return null;
-        if (verifier._activeServices?.has(FINGERPRINT_SERVICE))
+        // Unknown Shell internals: do nothing rather than reset blindly.
+        const fingerprintActive = fingerprintRunning(verifier);
+        if (fingerprintActive === null || fingerprintActive)
             return null;
         return prompt;
     }
+}
+
+// true/false whether the fingerprint conversation runs, null if unknown.
+// GNOME <= 48 keeps the active services on the verifier; GNOME 49+ keeps a
+// set on each of the verifier's auth service objects.
+function fingerprintRunning(verifier) {
+    if (verifier._activeServices instanceof Set)
+        return verifier._activeServices.has(FINGERPRINT_SERVICE);
+    const services = verifier._authServices;
+    if (!Array.isArray(services) || services.length === 0)
+        return null;
+    let known = false;
+    for (const s of services) {
+        if (!(s._activeServices instanceof Set))
+            continue;
+        known = true;
+        if (s._activeServices.has(FINGERPRINT_SERVICE))
+            return true;
+    }
+    return known ? false : null;
 }

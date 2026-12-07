@@ -1,0 +1,13 @@
+{
+  "uuid": "mbp-status@t1linux",
+  "name": "MBP Status",
+  "description": "Top bar status for laptops with two GPUs: battery power draw, CPU usage and temperature, and whether the integrated or dedicated GPU is in use. Never wakes a sleeping dedicated GPU. Every item can be switched on or off in the preferences.",
+  "shell-version": [
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "url": "https://github.com/scenegore/t1linux",
+  "settings-schema": "org.gnome.shell.extensions.mbp-status"
+}
