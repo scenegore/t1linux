@@ -1,0 +1,268 @@
+#!/usr/bin/python3 -I
+# mbp-camera: on-demand virtual webcam for the T1 FaceTime HD camera.
+#
+# The T1 camera (t1bridge's uvcvideo) only streams H.264. Almost every camera
+# app (GNOME Snapshot, browsers, Discord, Zoom) only takes raw frames, so it
+# shows nothing. This daemon owns a v4l2loopback device ("FaceTime HD Camera")
+# with a fixed raw format and waits for the driver's client-usage event. Only
+# while an app is actually streaming from it does it run a GStreamer pipeline
+# that decodes the camera's H.264 into the loopback. When nobody streams, the
+# camera, the decoder and this process are idle (no polling).
+#
+# Config (environment, see mbp-camera.service):
+#   MBP_CAMERA_SIZE   WIDTHxHEIGHT, 640x480 (default, ~+2 W while in use) or 1280x720 (~+10 W)
+#   MBP_CAMERA_FPS    frames per second (default 30)
+#   MBP_CAMERA_LABEL  loopback card label to own (default "FaceTime HD Camera")
+#   MBP_CAMERA_GRACE  seconds to keep the camera running after the last app stops (default 2)
+# GPL-2.0
+
+import ctypes
+import fcntl
+import glob
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+# linux/videodev2.h (x86_64)
+VIDIOC_S_FMT = 0xC0D05605
+VIDIOC_S_CTRL = 0xC008561C
+VIDIOC_SUBSCRIBE_EVENT = 0x4020565A
+VIDIOC_DQEVENT = 0x80885659
+V4L2_BUF_TYPE_VIDEO_OUTPUT = 2
+V4L2_FIELD_NONE = 1
+V4L2_COLORSPACE_SRGB = 8
+V4L2_EVENT_SUB_FL_SEND_INITIAL = 1
+V4L2_EVENT_PRIVATE_START = 0x08000000
+# v4l2loopback.h
+V4L2_EVENT_PRI_CLIENT_USAGE = V4L2_EVENT_PRIVATE_START + 0x08E00000 + 1
+CID_KEEP_FORMAT = 0x0098F900
+FOURCC_YUYV = struct.unpack("<I", b"YUYV")[0]
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+SIZE = os.environ.get("MBP_CAMERA_SIZE", "640x480")
+try:
+    WIDTH, HEIGHT = (int(v) for v in SIZE.lower().split("x"))
+except ValueError:
+    WIDTH, HEIGHT = 640, 480
+FPS = env_int("MBP_CAMERA_FPS", 30)
+LABEL = os.environ.get("MBP_CAMERA_LABEL", "FaceTime HD Camera")
+GRACE = env_int("MBP_CAMERA_GRACE", 2)
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def sd_notify(msg):
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    import socket
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(addr)
+            s.send(msg)
+        except OSError:
+            pass
+
+
+def find_loopback():
+    for d in sorted(glob.glob("/sys/devices/virtual/video4linux/video*")):
+        if read(d + "/name") == LABEL:
+            return "/dev/" + os.path.basename(d)
+    return None
+
+
+def find_t1_camera():
+    """The T1 camera's capture node: a USB (not virtual) video node named
+    'iBridge...' with index 0 (index 1 is the metadata node)."""
+    for d in sorted(glob.glob("/sys/class/video4linux/video*")):
+        real = os.path.realpath(d)
+        if "/virtual/" in real:
+            continue
+        if read(d + "/name").startswith("iBridge") and read(d + "/index") == "0":
+            return "/dev/" + os.path.basename(d)
+    return None
+
+
+def setup_loopback(fd):
+    # struct v4l2_format: u32 type, (pad to 8), union fmt[200]
+    # a previous run may have left the format locked
+    fcntl.ioctl(fd, VIDIOC_S_CTRL, bytearray(struct.pack("<Ii", CID_KEEP_FORMAT, 0)))
+    # build the format from scratch: G_FMT on OUTPUT fails until this opener
+    # owns the format (e.g. after a previous run of this daemon)
+    buf = bytearray(208)
+    struct.pack_into("<I", buf, 0, V4L2_BUF_TYPE_VIDEO_OUTPUT)
+    bpl = WIDTH * 2
+    # v4l2_pix_format: width height pixelformat field bytesperline sizeimage colorspace priv ...
+    struct.pack_into("<IIIIIIII", buf, 8, WIDTH, HEIGHT, FOURCC_YUYV, V4L2_FIELD_NONE,
+                     bpl, bpl * HEIGHT, V4L2_COLORSPACE_SRGB, 0)
+    fcntl.ioctl(fd, VIDIOC_S_FMT, buf)
+    fcntl.ioctl(fd, VIDIOC_S_CTRL, bytearray(struct.pack("<Ii", CID_KEEP_FORMAT, 1)))
+    sub = bytearray(32)
+    struct.pack_into("<III", sub, 0, V4L2_EVENT_PRI_CLIENT_USAGE, 0, V4L2_EVENT_SUB_FL_SEND_INITIAL)
+    fcntl.ioctl(fd, VIDIOC_SUBSCRIBE_EVENT, sub)
+
+
+def dq_events(fd):
+    """Drain pending events; return the last client count seen (or None)."""
+    count = None
+    while True:
+        ev = bytearray(136)
+        try:
+            fcntl.ioctl(fd, VIDIOC_DQEVENT, ev)
+        except OSError:
+            return count
+        etype, = struct.unpack_from("<I", ev, 0)
+        if etype == V4L2_EVENT_PRI_CLIENT_USAGE:
+            count, = struct.unpack_from("<I", ev, 8)
+        pending, = struct.unpack_from("<I", ev, 72)
+        if pending == 0:
+            return count
+
+
+def start_pipeline(fd):
+    cam = find_t1_camera()
+    if not cam:
+        log("T1 camera node not found")
+        return None
+    pipe = [
+        "gst-launch-1.0", "-q",
+        "v4l2src", f"device={cam}", "do-timestamp=true", "!",
+        f"video/x-h264,width={WIDTH},height={HEIGHT},framerate={FPS}/1", "!",
+        "h264parse", "!", "openh264dec", "!",
+        "videoconvert", "!",
+        f"video/x-raw,format=YUY2,width={WIDTH},height={HEIGHT}", "!",
+        "fdsink", f"fd={fd}", "sync=false",
+    ]
+    log(f"app streaming: starting {cam} -> {WIDTH}x{HEIGHT}@{FPS}")
+    return subprocess.Popen(pipe, pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def stop_pipeline(proc):
+    if proc is None:
+        return
+    # don't let our own SIGTERM interrupt the cleanup (would orphan the camera)
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        log("no app streaming: camera stopped")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def main():
+    dev = None
+    for _ in range(30):
+        dev = find_loopback()
+        if dev and os.access(dev, os.W_OK):
+            break
+        time.sleep(1)
+    if not dev:
+        log(f"no v4l2loopback device labelled '{LABEL}' (is v4l2loopback loaded?)")
+        return 1
+    fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+    setup_loopback(fd)
+    os.set_blocking(fd, True)
+    # With exclusive_caps, apps can only read the format once a writer is
+    # streaming. One black frame claims the writer slot without opening the
+    # real camera; apps get real frames once the pipeline runs.
+    os.write(fd, b"\x10\x80" * (WIDTH * HEIGHT))
+    try:
+        with open(f"/sys/class/video4linux/{os.path.basename(dev)}/format", "w") as f:
+            f.write(f"@{FPS}")
+    except OSError:
+        pass
+    # udev probed the device while it announced OUTPUT only. mbp-camera.service
+    # re-probes it after READY=1 (needs root), so PipeWire and browsers see a
+    # capture device; it starts before the display manager for the same reason.
+    log(f"ready: {dev} '{LABEL}' {WIDTH}x{HEIGHT}@{FPS}, waiting for apps")
+    sd_notify(b"READY=1")
+
+    class Stop(Exception):
+        pass
+
+    def on_term(*_):
+        raise Stop()
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+
+    poller = select.poll()
+    poller.register(fd, select.POLLPRI)
+    clients = 0
+    proc = None
+    stop_at = None     # when to stop the camera after the last app left
+    retry_at = 0.0     # earliest restart after a pipeline failure
+    fails = 0
+    try:
+        while True:
+            now = time.monotonic()
+            timeout = None
+            if stop_at is not None:
+                timeout = max(0.0, stop_at - now)
+            elif clients:
+                # watch the pipeline while in use, or wait for the retry
+                timeout = 1.0 if proc is not None else max(0.0, retry_at - now)
+            ready = poller.poll(None if timeout is None else timeout * 1000)
+            if ready:
+                c = dq_events(fd)
+                if c is not None:
+                    clients = c
+                    if clients:
+                        stop_at = None
+                    elif proc is not None and stop_at is None:
+                        stop_at = time.monotonic() + GRACE
+            now = time.monotonic()
+            if stop_at is not None and now >= stop_at:
+                stop_pipeline(proc)
+                proc, stop_at, fails = None, None, 0
+            if not clients:
+                continue
+            if proc is not None and proc.poll() is not None:
+                log(f"pipeline exited ({proc.returncode})")
+                proc = None
+                fails += 1
+                retry_at = now + min(30, 2 ** fails)
+            if proc is None and now >= retry_at:
+                proc = start_pipeline(fd)
+                if proc is None:
+                    fails += 1
+                    retry_at = now + min(30, 2 ** fails)
+    except Stop:
+        pass
+    finally:
+        stop_pipeline(proc)
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

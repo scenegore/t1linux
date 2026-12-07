@@ -1,0 +1,28 @@
+[Unit]
+Description=MBP: on-demand virtual webcam for the T1 FaceTime camera (H.264 -> raw)
+# Starts before the display manager so PipeWire (at login) sees a capture device.
+After=systemd-modules-load.service systemd-udevd.service
+Before=display-manager.service
+[Service]
+Type=notify
+ExecStart=/usr/local/sbin/mbp-camera
+# re-probe the loopback now that it announces CAPTURE (needs root, hence "+")
+ExecStartPost=+/usr/bin/udevadm trigger --action=change --subsystem-match=video4linux "--attr-match=name=FaceTime HD Camera"
+Environment=MBP_CAMERA_SIZE=640x480
+# Runs as a throwaway user in the video group: the only one besides root that can open
+# the raw T1 camera node (71-mbp-camera.rules takes it away from the logged-in user).
+DynamicUser=yes
+SupplementaryGroups=video
+CacheDirectory=mbp-camera
+Environment=HOME=/var/cache/mbp-camera GST_REGISTRY=/var/cache/mbp-camera/gst-registry.bin
+DevicePolicy=closed
+DeviceAllow=char-video4linux rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

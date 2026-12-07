@@ -1,0 +1,5 @@
+# The T1 FaceTime camera only streams H.264, which almost no app can use. mbp-camera
+# decodes it into the "FaceTime HD Camera" v4l2loopback device. Hide the raw nodes from
+# the logged-in user (no uaccess ACL; root and group video keep access) so apps only
+# offer the working camera. Sorts last so no later rule re-adds the tag.
+SUBSYSTEM=="video4linux", KERNEL=="video*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="8600", TAG-="uaccess"
