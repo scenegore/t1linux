@@ -45,7 +45,7 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 **Not working / not done**
 
 - Hibernate
-- Kernel 7.3 (Fedora 45): modules build automatically through DKMS, first boot test pending
+- Kernel 7.3 (Fedora 45): modules build automatically through DKMS; Radeon wake-up fix for 7.x being tested
 - Bluetooth firmware patch file missing (runs at default speed)
 - Going to sleep takes ~15 s (Thunderbolt power-down)
 - Only tested on MacBookPro13,3; PCI addresses are hardcoded for it
@@ -142,7 +142,7 @@ installer sets this up for you.
 | Module | Why |
 |---|---|
 | `mbp_baco` | Apple's Radeon VBIOS lacks the BACO capability bit, so amdgpu never runtime-suspends the GPU. Forces BACO + PX/ATPX via gmux (~6 W saved) |
-| `mbp_dgpu_pm` | fixes a DRM open race during Radeon resume (would kill the external screen for the session) and lets a runtime-suspended Radeon stay suspended through S3 |
+| `mbp_dgpu_pm` | fixes a DRM open race during Radeon resume (would kill the external screen for the session) and lets a runtime-suspended Radeon stay suspended through S3; on kernel 7.x waits for the Radeon's PCIe link after gmux powers it on (otherwise its BARs are lost and amdgpu hangs with "asic init failed") |
 | `mbp_gmux_igd` | before i915 loads: keeps the panel mux on Intel and sets `DDI_A_4_LANES` when the firmware booted the Radeon (otherwise the 2880x1800 panel is rejected at 2 lanes) |
 | `mbp_iecs` | talks to the Thunderbolt/USB-C PD controllers through the Alpine Ridge mailbox (SSPS power-state commands around S3) |
 | `mbp_tbpwr` | Thunderbolt power helpers used by the sleep scripts |
