@@ -20,6 +20,7 @@ import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {FingerprintRecovery} from './fingerprint.js';
+import {applyKeyboard} from './keyboard.js';
 import {Presence} from './presence.js';
 import {SceneLink} from './link.js';
 import {Tiles} from './tiles.js';
@@ -51,6 +52,7 @@ export class Controller {
         this._settings = settings ?? Extension.lookupByUUID('t1-touchbar@t1linux')
             .getSettings('org.gnome.shell.extensions.t1-touchbar');
         this._settingsId = 0;
+        this._keyboardIds = [];
         this._hello = null;
         this._mode = 'collapsed';
         this._previousMode = 'collapsed';
@@ -73,6 +75,9 @@ export class Controller {
 
     enable() {
         this._settingsId = this._settings.connect('changed::show-escape', () => this._render());
+        this._keyboardIds = ['keyboard-escape', 'grave-to-lsgt'].map(key =>
+            this._settings.connect(`changed::${key}`, () => this._applyKeyboard()));
+        this._applyKeyboard();
         this._fingerprint.start();
         this._presence.start();
         this._link.start();
@@ -83,6 +88,9 @@ export class Controller {
             this._settings.disconnect(this._settingsId);
             this._settingsId = 0;
         }
+        for (const id of this._keyboardIds)
+            this._settings.disconnect(id);
+        this._keyboardIds = [];
         this._clearTimeout();
         if (this._renderId) {
             GLib.source_remove(this._renderId);
@@ -226,6 +234,16 @@ export class Controller {
         if (event.phase === 'end') {
             this._drag = null;
             this._armTimeout(DRAGGED_SLIDER_TIMEOUT_MS);
+        }
+    }
+
+    _applyKeyboard() {
+        try {
+            applyKeyboard(Extension.lookupByUUID('t1-touchbar@t1linux').path,
+                this._settings.get_string('keyboard-escape'),
+                this._settings.get_boolean('grave-to-lsgt'));
+        } catch (e) {
+            logError(e, 't1-touchbar: keyboard Escape option not applied');
         }
     }
 
