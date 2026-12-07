@@ -852,7 +852,7 @@
 +    }
 +}
 --- a/crates/t1-touchbar/src/builtin_renderer.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-07 19:29:14.428295617 +0100
++++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-07 20:13:43.787269458 +0100
 @@ -4,6 +4,7 @@
  use std::fmt;
  use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -1135,7 +1135,7 @@
              enrollment_progress: None,
              enrollment_progress_start: 0,
              enrollment_progress_visual: 0,
-@@ -411,9 +564,142 @@
+@@ -411,9 +564,148 @@
              next_frame_id: FIRST_FRAME_ID,
              request_ids,
              pending: BTreeMap::new(),
@@ -1152,6 +1152,12 @@
 +    /// Downstream: installs or removes the desktop scene. Without one the
 +    /// built-in Control Strip shows.
 +    fn set_scene(&mut self, scene: Option<Arc<Scene>>) {
++        // Downstream: a waking scene (a new notification) lights the panel.
++        // Unlike a touch it needs no release first: no finger is down.
++        if scene.as_ref().is_some_and(|scene| scene.wake) {
++            self.idle.note_activity(self.now);
++            self.update_idle_level();
++        }
 +        self.scene = scene;
 +        self.refresh_active();
 +        self.note_hot();
@@ -1278,7 +1284,7 @@
      fn register(&mut self, connection: &HardwareConnection) -> Result<(), BuiltinRendererError> {
          let request_id = self.allocate_request(PendingRequest::Register)?;
          let message = Envelope {
-@@ -572,6 +858,15 @@
+@@ -572,6 +864,15 @@
          &mut self,
          mut frame: WireInputFrame,
      ) -> Result<InputOutcome, BuiltinRendererError> {
@@ -1294,7 +1300,7 @@
          if self.display_off || self.input.wait_for_touch_release {
              self.input.wait_for_touch_release = frame.contacts.iter().any(|contact| contact.tip);
              frame.contacts.clear();
-@@ -688,6 +983,7 @@
+@@ -688,6 +989,7 @@
                  dispatch_desktop(provider, DesktopAction::MediaNext);
                  Ok(())
              }
@@ -1302,7 +1308,7 @@
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -741,10 +1037,11 @@
+@@ -741,10 +1043,11 @@
      }
  
      fn render(&mut self) -> Result<(), BuiltinRendererError> {
@@ -1315,7 +1321,7 @@
          let mut frame = Xrgb8888Frame::new(
              self.dimensions.width(),
              self.dimensions.height(),
-@@ -753,11 +1050,47 @@
+@@ -753,11 +1056,47 @@
          )
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
@@ -1367,7 +1373,7 @@
              if left < self.dimensions.width() {
                  frame
                      .blend_rectangle(
-@@ -778,14 +1111,60 @@
+@@ -778,14 +1117,60 @@
              }
          }
          self.touch_id
@@ -1430,7 +1436,7 @@
      }
  
      fn set_overlay(&mut self, state: Option<OverlayState>, progress: Option<u8>) {
-@@ -814,6 +1193,12 @@
+@@ -814,6 +1199,12 @@
              match state {
                  Some(state) => {
                      self.input.cancel_repeat();
@@ -1443,7 +1449,7 @@
                      self.overlay_visual_state = Some(state);
                      self.overlay_target_opacity = u8::MAX;
                  }
-@@ -830,17 +1215,60 @@
+@@ -830,17 +1221,60 @@
          provider: Option<&DesktopProvider>,
      ) -> Result<(), BuiltinRendererError> {
          self.now = now;
@@ -1506,7 +1512,7 @@
      fn advance_overlay_fade(&mut self, now: Duration) {
          if self.overlay_opacity == self.overlay_target_opacity {
              return;
-@@ -889,6 +1317,38 @@
+@@ -889,6 +1323,38 @@
      }
  
      fn set_desktop_state(&mut self, state: DesktopState) -> Result<(), BuiltinRendererError> {
@@ -1545,7 +1551,7 @@
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -902,6 +1362,10 @@
+@@ -902,6 +1368,10 @@
              if self.levels.volume != state.volume || self.levels.muted != state.muted {
                  self.levels.volume = state.volume;
                  self.levels.muted = state.muted;
@@ -1556,7 +1562,7 @@
                  self.dirty = true;
              }
              return Ok(());
-@@ -935,6 +1399,11 @@
+@@ -935,6 +1405,11 @@
          self.input.set_stock(stock);
          self.levels.volume = state.volume;
          self.levels.muted = state.muted;
@@ -1568,7 +1574,7 @@
          self.desktop_state = state;
          self.pending_desktop_state = None;
          self.dirty = true;
-@@ -1018,6 +1487,19 @@
+@@ -1018,6 +1493,19 @@
      pressed: Option<StockAction>,
      repeat: Option<RepeatState>,
      suppress_tap: Option<StockAction>,
@@ -1588,7 +1594,7 @@
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -1042,9 +1524,149 @@
+@@ -1042,9 +1530,149 @@
              pressed: None,
              repeat: None,
              suppress_tap: None,
@@ -1738,7 +1744,7 @@
      const fn fn_pressed(&self) -> bool {
          self.fn_pressed
      }
-@@ -1053,6 +1675,16 @@
+@@ -1053,6 +1681,16 @@
          self.pressed
      }
  
@@ -1755,7 +1761,7 @@
      fn is_idle(&self) -> bool {
          !self.wait_for_touch_release && self.gestures.is_idle()
      }
-@@ -1096,7 +1728,7 @@
+@@ -1096,7 +1734,7 @@
                      .touch_id
                      .covers_contact(**contact, overlay_state, self.fn_pressed)
              })
@@ -1764,7 +1770,7 @@
          redraw |= self.pressed != pressed;
          if self.pressed != pressed {
              if pressed.is_none()
-@@ -1106,7 +1738,7 @@
+@@ -1106,7 +1744,7 @@
                  self.suppress_tap = Some(repeat.action);
              }
              self.repeat = pressed
@@ -1773,7 +1779,7 @@
                  .map(|action| RepeatState {
                      action,
                      next_at: now.saturating_add(HOLD_REPEAT_DELAY),
-@@ -1128,6 +1760,9 @@
+@@ -1128,6 +1766,9 @@
                  self.repeat = None;
                  self.suppress_tap = None;
              }
@@ -1783,7 +1789,7 @@
              let cancels =
                  self.touch_id
                      .cancellation_for_gesture(gesture, overlay_state, self.fn_pressed);
-@@ -1150,7 +1785,14 @@
+@@ -1150,7 +1791,14 @@
              {
                  continue;
              }
@@ -1799,7 +1805,7 @@
                  continue;
              };
              if self.suppress_tap == Some(action) {
-@@ -1184,6 +1826,7 @@
+@@ -1184,6 +1832,7 @@
      }
  
      fn cancel_touches(&mut self) {
@@ -1807,7 +1813,7 @@
          self.wait_for_touch_release |= !self.gestures.is_idle();
          self.gestures.cancel_all();
          self.pressed = None;
-@@ -1224,13 +1867,19 @@
+@@ -1224,13 +1873,19 @@
          StockAction::Function(FunctionKey::F10) => KeyCode::F10,
          StockAction::Function(FunctionKey::F11) => KeyCode::F11,
          StockAction::Function(FunctionKey::F12) => KeyCode::F12,
@@ -1833,7 +1839,7 @@
      })
  }
  
-@@ -1240,6 +1889,8 @@
+@@ -1240,6 +1895,8 @@
      use std::os::unix::net::UnixStream;
  
      mod display_power;
@@ -1842,7 +1848,7 @@
  
      fn dimensions() -> DisplayDimensions {
          DisplayDimensions::new(130, 20).expect("valid synthetic dimensions")
-@@ -1411,6 +2062,7 @@
+@@ -1411,6 +2068,7 @@
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -1850,7 +1856,7 @@
          };
          session
              .set_desktop_state(state)
-@@ -1454,6 +2106,7 @@
+@@ -1454,6 +2112,7 @@
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -1858,7 +1864,7 @@
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2137,7 @@
+@@ -1484,6 +2143,7 @@
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -3065,8 +3071,8 @@
 +pub mod theme;
  pub mod touch_id_overlay;
 --- a/crates/t1-touchbar/src/local_strip.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/local_strip.rs	2026-12-07 19:28:46.687592056 +0100
-@@ -0,0 +1,708 @@
++++ b/crates/t1-touchbar/src/local_strip.rs	2026-12-07 20:13:43.784312936 +0100
+@@ -0,0 +1,709 @@
 +//! Downstream: the built-in macOS-style Control Strip.
 +//!
 +//! Shown whenever no desktop client (the GNOME Shell extension) is connected:
@@ -3480,6 +3486,7 @@
 +            items,
 +            escape: true,
 +            theme: crate::theme::Theme::default(),
++            wake: false,
 +        }));
 +    }
 +
@@ -4399,8 +4406,8 @@
 +    }
 +}
 --- a/crates/t1-touchbar/src/scene.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/scene.rs	2026-12-07 19:29:50.953265541 +0100
-@@ -0,0 +1,651 @@
++++ b/crates/t1-touchbar/src/scene.rs	2026-12-07 20:13:43.780615848 +0100
+@@ -0,0 +1,658 @@
 +//! Downstream: desktop-supplied scene for the area right of Escape.
 +//!
 +//! A desktop client (the GNOME Shell extension) owns the layout logic and
@@ -4485,6 +4492,9 @@
 +    pub escape: bool,
 +    /// Downstream: the client's colours for this scene.
 +    pub theme: Theme,
++    /// Downstream: this scene brings news (a notification), so it lights an
++    /// idle-dimmed or idle-dark panel as a touch would.
++    pub wake: bool,
 +}
 +
 +#[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4534,6 +4544,8 @@
 +        escape: bool,
 +        #[serde(default)]
 +        theme: Option<WireTheme>,
++        #[serde(default)]
++        wake: bool,
 +    },
 +    /// Downstream: desktop input idle and display power, sent on change.
 +    Presence {
@@ -4665,6 +4677,7 @@
 +                items,
 +                escape,
 +                theme,
++                wake,
 +            } => {
 +                let theme = match theme {
 +                    Some(theme) => theme.resolve().ok_or(SceneError::Malformed)?,
@@ -4685,6 +4698,7 @@
 +                    items,
 +                    escape,
 +                    theme,
++                    wake,
 +                })))
 +            }
 +            WireMessage::Presence {
@@ -6148,8 +6162,8 @@
 +
 +
 --- a/crates/t1-touchbar/src/strip_view.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/strip_view.rs	2026-12-07 19:29:28.802242656 +0100
-@@ -0,0 +1,572 @@
++++ b/crates/t1-touchbar/src/strip_view.rs	2026-12-07 20:13:43.782131675 +0100
+@@ -0,0 +1,573 @@
 +//! Downstream: macOS-style look and animation for scenes right of Escape.
 +//!
 +//! Scenes are immutable layouts; this view turns a change of scene into
@@ -6631,6 +6645,7 @@
 +            items,
 +            escape: true,
 +            theme: crate::theme::Theme::default(),
++            wake: false,
 +        })
 +    }
 +
