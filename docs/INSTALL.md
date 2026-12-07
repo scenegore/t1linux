@@ -54,13 +54,20 @@ silent after S3 without it).
 
 1. Build [t1bridge](https://github.com/standardagents/t1bridge) with
    `patches/t1bridge/0001-mbp13-fixes.patch` applied (Touch Bar relight after S3, media keys,
-   idle dim, Touch ID relay restart after S3, kernel 6.19 build fixes).
+   idle dim, Touch ID relay restart after S3, kernel 6.19 build fixes, a macOS-style animated
+   Control Strip that is also drawn on the login screen, the desktop scene socket for the
+   GNOME extension, and an idle renderer that sleeps instead of polling).
 2. Touch ID also needs t1bridge's patched libfprint and fprintd builds.
 3. Install `files/modprobe.d/t1bridge.conf`, `files/dracut.conf.d/91-t1bridge.conf`.
 4. usbmuxd must not grab the T1: install `files/udev/39-usbmuxd.rules` (the stock rule with
    the `5ac/8600` iBridge match removed).
 5. SELinux: `semodule -i files/selinux/t1bridge_fprint.cil`
 6. Touch Bar on the GDM greeter: add `gdm-greeter`…`gdm-greeter-4` to the `t1bridge` group.
+   The greeter shows the renderer's built-in Control Strip (GNOME loads no extensions there).
+   Desktop integration: install `files/bin/t1bridge-gnome-provider` to `/usr/local/libexec/`
+   and `files/systemd/user/t1-touchbar.service.d/` to `/etc/systemd/user/`, and copy
+   `files/gnome-extension/t1-touchbar@t1linux` to `~/.local/share/gnome-shell/extensions/`
+   (log out once, then `gnome-extensions enable t1-touchbar@t1linux`).
 7. `authselect enable-feature with-fingerprint`, then enrol with `fprintd-enroll`.
 8. `systemctl enable mbp-t1-sleep.service` (the installer does this if t1bridge is present).
 
