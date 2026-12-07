@@ -9,6 +9,63 @@ Touch Bar, Touch ID, audio, Wi-Fi, and battery life that doesn't embarrass anyon
 > clean install yet. The other T1 models (13,2, 14,2, 14,3) are the goal, not the reality. See
 > [docs/STATUS.md](docs/STATUS.md) for what works, what doesn't, and what still needs testing.
 
+## Why this exists
+
+I wanted my 2016 MacBook Pro to be a laptop I actually enjoy using on Linux, not one that
+mostly works. It's my daily driver now: it sleeps and wakes properly with things plugged in,
+the battery gets through a day of school, and the Touch Bar, Touch ID, audio and Wi-Fi all
+just work. I'm really happy with how it turned out, and I hope it does the same for your
+machine.
+
+## At a glance
+
+Full table with notes: [docs/STATUS.md](docs/STATUS.md).
+
+**Working**
+
+- Real S3 deep sleep (lid, menu, idle), including with USB-C hubs, drives and monitors left plugged in
+- Battery: ~9 W idle (~6.8 h), ~14 W YouTube (~4.3 h), ~1 %/h asleep (3-4 days)
+- Low-power idle states (PC6/PC7) at boot and after every wake
+- Radeon fully off when idle, wakes for external monitors and for apps you launch on it (see below)
+- Internal panel on Intel, external monitors on USB-C, monitor attached at power-on
+- All four USB-C ports: data, charging, hotplug
+- Keyboard (incl. ISO), backlight, touchpad and gestures
+- Touch Bar (also on the login screen and after sleep), Touch ID enrolment
+- Speakers (also after sleep), Wi-Fi 2.4 + 5 GHz (also after sleep)
+
+**Works, still needs a longer or hand test**
+
+- Thunderbolt chips powered off on battery when nothing is plugged in (saves ~1.4 W)
+- Touch ID for login / sudo / unlock, palm rejection
+- Headphone jack, microphones, HDMI/DP audio, FaceTime camera in apps, Bluetooth pairing and audio
+- Thunderbolt 3 devices (docks, eGPUs): no device to test with
+
+**Not working / not done**
+
+- Hibernate
+- Kernel updates: the modules are built for one kernel, and there is no automatic rebuild yet (the kernel is version-locked for now)
+- Bluetooth firmware patch file missing (runs at default speed)
+- Going to sleep takes ~15 s (Thunderbolt power-down)
+- Only tested on MacBookPro13,3; PCI addresses are hardcoded for it
+- `install.sh` is a draft and hasn't been run on a clean install
+
+## Running apps and games on the Radeon
+
+The desktop and apps run on the Intel GPU; the Radeon sleeps until something asks for it.
+To run one app on the Radeon (it still shows on the internal screen through PRIME):
+
+- **GNOME:** right-click the app in the app grid or dash and choose
+  *Launch using Discrete Graphics Card* (needs `switcheroo-control`, on by default on Fedora).
+- **Terminal, once:** `DRI_PRIME=1 <command>`, or for a Flatpak
+  `DRI_PRIME=1 flatpak run <app-id>`.
+- **Always, for one Flatpak:** `flatpak override --user --env=DRI_PRIME=1 <app-id>`
+  (undo with `flatpak override --user --unset-env=DRI_PRIME <app-id>`).
+
+Works for OpenGL and Vulkan. Check it took effect with
+`cat /sys/bus/pci/devices/0000:01:00.0/power/runtime_status`: `active` while the app runs,
+`suspended` again a few seconds after it closes. The Radeon adds several watts, so on
+battery expect noticeably shorter runtime.
+
 ## What's in here
 
 | Path | What |
