@@ -85,7 +85,8 @@ unaffected. Undo: delete the file and run `flatpak override --user --unset-env=G
 
 **Known exception: Discord.** The Discord app (tested: the Flathub build) opens the Radeon
 itself at every start, so it wakes for about 12-15 s and the draw peaks around 17 W. This
-comes from a GPU check built into Discord. None of these change it: Wayland mode
+comes from the GPU check in the Chromium that Electron apps bundle, so Electron-based
+Discord clients do it too (Equibop: about 9 s per start). None of these change it: Wayland mode
 (`--ozone-platform=wayland`), turning off hardware acceleration (`--disable-gpu`),
 or limiting Vulkan to Intel. Each start costs about 0.03 Wh, so it is not worth working
 around. Discord in a browser tab (tested with Zen, a Firefox-based browser) does not wake
