@@ -85,6 +85,8 @@ the input (playback continues).
 4. usbmuxd must not grab the T1: install `files/udev/39-usbmuxd.rules` (the stock rule with
    the `5ac/8600` iBridge match removed).
 5. SELinux: `semodule -i files/selinux/t1bridge_fprint.cil`
+   Camera in apps: `install.sh` builds v4l2loopback (DKMS, pinned + hash-checked) and
+   enables `mbp-camera.service`; see the README's Camera section.
 6. Touch Bar on the GDM greeter: add `gdm-greeter`…`gdm-greeter-4` to the `t1bridge` group.
    The greeter shows the renderer's built-in Control Strip (GNOME loads no extensions there).
    Desktop integration: install `files/bin/t1bridge-gnome-provider` to `/usr/local/libexec/`

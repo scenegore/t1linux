@@ -44,13 +44,14 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 - Touch Bar (also on the login screen and after sleep), Touch ID enrolment, Touch ID for sudo and unlock
 - Touch Bar settings (app grid → **Touch Bar**): hide the Escape key and use the ` key (left of 1) or Caps Lock as Escape instead
 - Speakers (also after sleep), headphone jack, internal mic, headset (EarPods) mic, Wi-Fi 2.4 + 5 GHz (also after sleep)
+- FaceTime camera in Snapshot and other apps (see [Camera](#camera); a bit choppy)
 - eduroam and other WPA2-Enterprise networks (see [Wi-Fi: eduroam](#wi-fi-eduroam-and-wpa2-enterprise))
 
 **Works, still needs a longer or hand test**
 
 - Thunderbolt chips powered off on battery when nothing is plugged in (saves ~1.4 W)
 - Touch ID at the lock screen right after sleep, palm rejection (no problems so far)
-- HDMI/DP audio, FaceTime camera in apps, Bluetooth pairing and audio
+- HDMI/DP audio, Bluetooth pairing and audio
 - Thunderbolt 3 devices (docks, eGPUs): no device to test with
 
 **Not working / not done**
@@ -106,6 +107,30 @@ the Radeon.
 
 Short spikes of 15-20 W right after login are normal too: GNOME starts up and the
 auto-brightness begins high. It settles to idle (about 8 W) within half a minute.
+
+## Camera
+
+The T1 FaceTime camera (t1bridge's driver) only streams H.264, and almost no app takes
+that: GNOME Snapshot, browsers and Discord ask for raw frames and show nothing. The fix
+here is `mbp-camera`, a small service that owns a virtual camera called **FaceTime HD
+Camera** ([v4l2loopback](https://github.com/umlaeute/v4l2loopback), built with DKMS) and
+decodes the real camera into it, but **only while an app is streaming from it**:
+
+- nothing uses the camera: the camera is off, nothing is decoded, the service sleeps
+  (measured: 0 CPU, 0 wakeups)
+- an app starts the camera: decoding starts (picture after ~2-3 s), 640x480 at 30 fps
+- the app stops: the camera turns off again ~2 s later
+
+The raw H.264 camera is hidden from apps (udev + WirePlumber rule), so they only offer the
+working one. Cost while in use (CPU package power, software decoding with OpenH264):
+640x480 ~+2 W, 1280x720 ~+10 W. The default is 640x480; for 720p:
+
+```
+sudo systemctl edit mbp-camera     # add: [Service] Environment=MBP_CAMERA_SIZE=1280x720
+```
+
+Logs: `journalctl -u mbp-camera`. Hardware decoding would make 720p cheap, but Fedora's
+Intel VA-API driver ships without H.264.
 
 ## Wi-Fi: eduroam and WPA2-Enterprise
 

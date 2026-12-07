@@ -39,6 +39,22 @@ run cp -r "$here/modules" /usr/src/mbp-modules-0.1
 dkms status mbp-modules/0.1 | grep -q . || run dkms add mbp-modules/0.1
 run dkms install mbp-modules/0.1 -k "$kver"
 
+# v4l2loopback (not in Fedora): the virtual "FaceTime HD Camera" that mbp-camera feeds.
+# Pinned release, checked against the hash of the tarball the reference machine runs.
+v4l2l=0.15.4
+v4l2l_sha=21a17702648aa6a937b88a93bd71ef9f547815ead28719cafcfcc247396643dc
+if ! dkms status v4l2loopback/$v4l2l | grep -q .; then
+    tmp=$(mktemp -d)
+    run curl -sSLf -o "$tmp/v4l2l.tar.gz" https://github.com/umlaeute/v4l2loopback/archive/refs/tags/v$v4l2l.tar.gz
+    [ $dry = 1 ] || echo "$v4l2l_sha  $tmp/v4l2l.tar.gz" | sha256sum -c --quiet || die "v4l2loopback tarball hash mismatch"
+    run tar -xzf "$tmp/v4l2l.tar.gz" -C /usr/src
+    run dkms add v4l2loopback/$v4l2l
+    rm -rf "$tmp"
+fi
+run dkms install v4l2loopback/$v4l2l -k "$kver"
+# decoder for mbp-camera: v4l2src (good), videoconvert (base), openh264dec (Cisco repo, on by default)
+run dnf -y install gstreamer1-plugins-good gstreamer1-plugins-base gstreamer1-plugin-openh264
+
 # --- 2. helper scripts, units, rules, configs -------------------------------------------
 for f in "$here"/files/bin/*; do run install -D -m 0755 "$f" /usr/local/sbin/$(basename "$f"); done
 for f in "$here"/files/systemd/*.service; do run install -D -m 0644 "$f" /etc/systemd/system/$(basename "$f"); done
@@ -62,6 +78,9 @@ for f in "$here"/files/modprobe.d/*.conf; do
     case $(basename "$f") in t1bridge.conf) continue ;; esac      # installed with t1bridge
     run install -D -m 0644 "$f" /etc/modprobe.d/$(basename "$f")
 done
+for f in "$here"/files/modules-load.d/*.conf; do run install -D -m 0644 "$f" /etc/modules-load.d/$(basename "$f"); done
+for f in "$here"/files/wireplumber/*.conf; do          # hide the raw H.264 T1 camera from apps
+    run install -D -m 0644 "$f" /etc/wireplumber/wireplumber.conf.d/$(basename "$f"); done
 for f in "$here"/files/dracut.conf.d/*.conf; do
     case $(basename "$f") in 91-t1bridge.conf) continue ;; esac
     run install -D -m 0644 "$f" /etc/dracut.conf.d/$(basename "$f")
@@ -84,6 +103,7 @@ run systemctl daemon-reload
 units="mbp-tb-sleep.service mbp-d3cold-off.service mbp-lid-mark.service mbp-lid-guard.service"
 units="$units mbp-tbauto.service"   # TB chips off on battery with nothing plugged in; opt out: touch /etc/mbp-tbauto.disable
 units="$units mbp-wifi-akmfix.service"   # eduroam / WPA2-Enterprise on the BCM43602 (needs python3-gobject)
+units="$units mbp-camera.service"   # T1 camera usable in normal apps (decodes H.264 only while an app streams)
 # mbp-tb-refresh.service is not enabled: mbp-tb-sleep starts it after each resume (95-refresh.conf)
 [ $has_dgpu = 1 ] && units="$units mbp-dgpu-sleep.service"
 systemctl cat t1-touchbar-hw.service >/dev/null 2>&1 && units="$units mbp-t1-sleep.service"

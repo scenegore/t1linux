@@ -69,7 +69,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | Headset mic (EarPods) | ✅ | snd_hda_macbookpro patches 0002 (stream on the headset converter) + 0003 (Mic Jack report, +32 dB gain); plug/unplug switches input both ways |
 | Other people's AirPlay receivers listed as outputs | ➖ | Fedora's PipeWire default (`raop-discover`), harmless. To hide them: `~/.config/pipewire/pipewire.conf.d/10-no-airplay.conf` with `context.properties = { module.raop = false }` |
 | HDMI/DP audio via the Radeon | 🟡 | device present, not tested |
-| FaceTime camera | 🟡 | streams H.264 1280x720 (`uvcvideo` from t1bridge). H.264-only: apps (browser, Snapshot) not tested |
+| FaceTime camera | ✅ | t1bridge's `uvcvideo` streams H.264 only, which apps can't use. `mbp-camera` decodes it into a v4l2loopback "FaceTime HD Camera" only while an app streams (640x480@30, ~+2 W in use, 0 idle); raw node hidden from apps. Verified 30 fps via PipeWire and direct V4L2 (2026-12-07); Snapshot works (user, a bit choppy; browser/Discord not tried) |
 | Wi-Fi 2.4 + 5 GHz (BCM43602) | ✅ | board NVRAM + `brcmfmac feature_disable=0x82000` |
 | Wi-Fi after S3 | ✅ | |
 | eduroam / WPA2-Enterprise | ✅ | `mbp-wifi-akmfix.service` drops the SHA256 AKMs the firmware cannot do (README: Wi-Fi: eduroam) |
