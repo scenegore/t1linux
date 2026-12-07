@@ -5,9 +5,20 @@ devices left plugged in, the Radeon off when idle but there for external screens
 Touch Bar, Touch ID, audio, Wi-Fi, and battery life that doesn't embarrass anyone.
 
 > **Only the 2016 15" (MacBookPro13,3) has been worked on so far.** Everything here runs on
-> one reference machine (Fedora 44, kernel 6.19.10), and the installer hasn't been run on a
+> one reference machine (Fedora 45, kernel 7.3.8), and the installer hasn't been run on a
 > clean install yet. The other T1 models (13,2, 14,2, 14,3) are the goal, not the reality. See
 > [docs/STATUS.md](docs/STATUS.md) for what works, what doesn't, and what still needs testing.
+
+> [!WARNING]
+> **This is a work in progress and a passion project, not a finished product.** I'm one person
+> doing this in my free time because I love this laptop. Everything here worked on *my*
+> MacBook, but that doesn't mean it will work on yours: a different board revision, firmware,
+> kernel or distro can behave differently. These scripts load kernel modules, change boot
+> settings and touch power management, so read what you run and keep a backup.
+>
+> **Use it at your own risk. I'm not responsible for any damage** to your hardware, data or
+> installation. The software is provided as is, without any warranty (see [LICENSE](LICENSE),
+> GPL-2.0).
 
 ## Why this exists
 
