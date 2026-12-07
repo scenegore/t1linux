@@ -49,6 +49,7 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 
 **Works, still needs a longer or hand test**
 
+- Optional Touch Bar extras, all off or macOS-like by default (switch on in app grid → **Touch Bar**): notifications on the Touch Bar instead of on screen, tap opens the app (banner, full width or badges; follows Do Not Disturb), now playing, pick and order the Control Strip buttons (screenshot, lock, Do Not Disturb, Night Light, mic mute, …), F1–F12 as the default view, button size, themes (macOS, Graphite, OLED outlines, high contrast, GNOME accent, Nord, Dracula, Gruvbox, Catppuccin), accent colour, corner shape and icon sets (Touch Bar symbols, the GNOME icon theme or any installed one)
 - Thunderbolt chips powered off on battery when nothing is plugged in (saves ~1.4 W)
 - Touch ID at the lock screen right after sleep, palm rejection (no problems so far)
 - HDMI/DP audio, Bluetooth pairing and audio

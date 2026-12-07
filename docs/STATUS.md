@@ -55,6 +55,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | Touch Bar (function keys, media, brightness) | ✅ | t1bridge + patches; relit after S3, no T1 wake from S3 |
 | Touch Bar on the login screen | ✅ | greeter added to the `t1bridge` group |
 | Touch Bar settings (hide Esc, keyboard Escape) | ✅ | extension preferences; keyboard Escape via XKB options in `~/.config/xkb` (` key, ` ~ moved next to Left Shift on ISO; or Caps Lock) |
+| Touch Bar extras: notifications, now playing, strip buttons, F1–F12 view, themes, icon sets | ✅ | optional, in the Touch Bar app; extension (`notifications.js`, `nowplaying.js`, `theme.js`, `icons.js`) + renderer scene `theme` (t1bridge patch, `theme.rs`). Checked on the hardware 2026-12-07: notifications (Discord), tap opens the app, strip layout. Notifications default to off. Fn row hides Esc too when Esc is hidden |
 | Touch ID enrolment | ✅ | patched libfprint/fprintd |
 | Touch ID for login / sudo / unlock | ✅ | `sudo` and unlock confirmed by hand. GNOME drops the finger method from the lock screen when the reader fails early after a wake; the Touch Bar extension restarts the prompt after resume (`fingerprint.js`), confirmed after a lid wake on GNOME 51. At the first login after boot the GDM greeter offers only the password (upstream GNOME 51: the greeter uses the fingerprint only for re-authentication) |
 

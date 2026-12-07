@@ -6,6 +6,7 @@ import GLib from 'gi://GLib';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
+import Shell from 'gi://Shell';
 
 const VOLUME_STEP = 0.06;
 
@@ -21,9 +22,30 @@ export class SystemControls {
         this._bindSink();
         this._brightness = Main.brightnessManager?.globalScale ?? null;
         this._brightness?.connectObject('notify::value', () => this._onChange(), this);
+        this._notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+        this._notifications.connectObject('changed::show-banners', () => this._onChange(), this);
+        try {
+            this._color = new Gio.Settings({schema_id: 'org.gnome.settings-daemon.plugins.color'});
+            this._color.connectObject('changed::night-light-enabled', () => this._onChange(), this);
+        } catch (e) {
+            this._color = null;
+        }
+        this._mixer.connectObject('default-source-changed', () => this._bindSource(), this);
+        this._bindSource();
+    }
+
+    _bindSource() {
+        this._source?.disconnectObject(this);
+        this._source = this._mixer.get_default_source();
+        this._source?.connectObject('notify::is-muted', () => this._onChange(), this);
+        this._onChange();
     }
 
     destroy() {
+        this._notifications.disconnectObject(this);
+        this._color?.disconnectObject(this);
+        this._source?.disconnectObject(this);
+        this._source = null;
         this._mixer.disconnectObject(this);
         this._stream?.disconnectObject(this);
         this._brightness?.disconnectObject(this);
@@ -153,44 +175,48 @@ export class SystemControls {
         else
             Main.overview.showApps();
     }
-}
 
-// Minimal MPRIS: pick the playing player, else the first one.
-export class MediaControls {
-    _players() {
-        try {
-            const [names] = Gio.DBus.session.call_sync(
-                'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
-                'ListNames', null, null, Gio.DBusCallFlags.NONE, 500, null).deepUnpack();
-            return names.filter(name => name.startsWith('org.mpris.MediaPlayer2.'));
-        } catch (e) {
-            return [];
-        }
+    screenshot() {
+        Main.screenshotUI?.open().catch(e => logError(e, 't1-touchbar: screenshot UI'));
     }
 
-    _target() {
-        const players = this._players();
-        for (const name of players) {
-            try {
-                const [status] = Gio.DBus.session.call_sync(
-                    name, '/org/mpris/MediaPlayer2', 'org.freedesktop.DBus.Properties', 'Get',
-                    new GLib.Variant('(ss)', ['org.mpris.MediaPlayer2.Player', 'PlaybackStatus']),
-                    null, Gio.DBusCallFlags.NONE, 300, null).deepUnpack();
-                if (status.deepUnpack() === 'Playing')
-                    return name;
-            } catch (e) {
-                // Player went away or does not answer; try the next one.
-            }
-        }
-        return players[0] ?? null;
+    lockScreen() {
+        Main.screenShield?.lock(true);
     }
 
-    call(method) {
-        const target = this._target();
-        if (!target)
+    openSettings() {
+        Shell.AppSystem.get_default().lookup_app('org.gnome.Settings.desktop')?.activate();
+    }
+
+    // ---- toggles (GNOME settings are the state; the strip shows them lit)
+
+    get doNotDisturb() {
+        return !this._notifications.get_boolean('show-banners');
+    }
+
+    toggleDoNotDisturb() {
+        this._notifications.set_boolean('show-banners', this.doNotDisturb);
+    }
+
+    get nightLight() {
+        return this._color?.get_boolean('night-light-enabled') ?? false;
+    }
+
+    toggleNightLight() {
+        this._color?.set_boolean('night-light-enabled', !this.nightLight);
+    }
+
+    get micMuted() {
+        return this._mixer.get_default_source()?.is_muted ?? false;
+    }
+
+    toggleMic() {
+        const source = this._mixer.get_default_source();
+        if (!source)
             return;
-        Gio.DBus.session.call(target, '/org/mpris/MediaPlayer2',
-            'org.mpris.MediaPlayer2.Player', method, null, null,
-            Gio.DBusCallFlags.NONE, 1000, null, null);
+        source.change_is_muted(!source.is_muted);
+        const icon = Gio.ThemedIcon.new(source.is_muted
+            ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic');
+        Main.osdWindowManager.showAll(icon, null, null, null);
     }
 }

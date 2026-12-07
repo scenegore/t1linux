@@ -3,35 +3,44 @@
 //   [Esc] [ app region ...................... ] [‹][☀][🔊][🔇]   collapsed strip
 //   [Esc] [×][☀-][☀+] [▦][⊞] [⌨-][⌨+] [⏮][⏯][⏭] [🔇][🔉][🔊]       expanded strip
 //   [Esc] [×][☀][━━━━━━━━━━━━●━━━━━━━━━━━━━━━━][☀]                slider
+//   [Esc] [F1][F2] … [F12]                             [‹]          function keys
 //
 // Esc and the Fn row belong to the renderer; everything right of Esc is ours.
-// With show-escape off (preferences) the scene says escape:false and the
-// whole bar is ours; Fn still shows the renderer's Esc + F1-F12 row.
-// Tap ☀ or 🔊 to open its slider; press and slide on it to adjust directly
-// (the slider shows while the finger is down and closes after release).
+// With show-escape off the scene says escape:false and the whole bar is ours
+// (Fn then shows F1-F12 without Esc). The app region left of the collapsed
+// strip shows, by priority: a notification banner, notification badges and
+// the playing song. A full-width notification covers everything for a moment.
 //
-// Glyphs are the renderer's built-in macOS-style vector symbols, and the
-// renderer animates every change of scene (items are matched by id; `from`
-// names the item a new one grows out of). The renderer draws this same
+// Which strip buttons, the default mode, sizes, timeouts, theme, icon set and
+// notification style come from the preferences (schemas/). Glyphs are the
+// renderer's built-in symbols or icon tiles from an icon theme (icons.js).
+// The renderer animates every change of scene (items are matched by id;
+// `from` names the item a new one grows out of) and draws this same default
 // layout itself when no client is connected (login screen): the constants
 // below mirror local_strip.rs in t1bridge, keep the two in step.
 
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {FingerprintRecovery} from './fingerprint.js';
+import {FunctionKeys} from './fkeys.js';
+import {IconResolver} from './icons.js';
 import {applyKeyboard} from './keyboard.js';
+import {NotificationWatcher} from './notifications.js';
+import {NowPlaying} from './nowplaying.js';
 import {Presence} from './presence.js';
 import {SceneLink} from './link.js';
+import {SystemControls} from './system.js';
+import {resolveTheme} from './theme.js';
 import {Tiles} from './tiles.js';
-import {MediaControls, SystemControls} from './system.js';
 
 // Measured on a native macOS Touch Bar rendering (px at 60 px height).
 const DIVIDER = 4;
 const GROUP_GAP = 32;
 const EDGE_GAP = 8;
 const STRIP_CHEVRON = 30;
-const STRIP_BUTTON = 140;
+const BUTTON_SIZES = {compact: 110, normal: 140, large: 170};
 const CLOSE_ZONE = 84;
 const SLIDER_PLATE = 678;
 const SLIDER_CLOSE_OFFSET = 70;
@@ -41,10 +50,69 @@ const SLIDER_TRACK_END = 532;
 const SLIDER_HIGH_ICON = 610;
 const SLIDER_KNOB = 28;
 
-const TAPPED_SLIDER_TIMEOUT_MS = 5000;
+const ICON_SIZE = 34;
+const APP_ICON_SIZE = 40;
+const TEXT_SIZE = 22;
+const BADGE_WIDTH = 104;
+const MEDIA_BUTTON = 86;
+const MIN_NOW_PLAYING = 420;
+const NOTIFICATION_CLOSE = 64;
 const DRAGGED_SLIDER_TIMEOUT_MS = 700;
-const EXPANDED_TIMEOUT_MS = 30000;
+const STRIP_FROM_FKEYS_TIMEOUT_MS = 10000;
 const RENDER_COALESCE_MS = 16;
+
+const KEYBOARD_KEYS = ['keyboard-escape', 'grave-to-lsgt'];
+const THEME_KEYS = ['theme', 'accent-color', 'corner-style', 'icon-set'];
+
+// Every button: a renderer symbol (macOS look) and a freedesktop icon name.
+// Functions are evaluated against the controller for live state.
+const CATALOG = {
+    'mute': {symbol: 'speaker-mute', icon: 'audio-volume-muted-symbolic', tap: c => c._system.toggleMute()},
+    'volume': {
+        symbol: c => c._system.volumeSymbol(), icon: c => c._system.volumeIconName(),
+        slider: 'volume', available: c => c._system.hasVolume,
+    },
+    'brightness': {
+        symbol: 'sun', icon: 'display-brightness-symbolic',
+        slider: 'brightness', available: c => c._system.hasBrightness,
+    },
+    'play-pause': {
+        symbol: c => c._nowPlaying.active?.status === 'Playing' ? 'pause' : 'play',
+        icon: c => c._nowPlaying.active?.status === 'Playing'
+            ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic',
+        tap: c => c._nowPlaying.call('PlayPause'),
+    },
+    'previous': {symbol: 'rewind', icon: 'media-skip-backward-symbolic', tap: c => c._nowPlaying.call('Previous')},
+    'next': {symbol: 'fast-forward', icon: 'media-skip-forward-symbolic', tap: c => c._nowPlaying.call('Next')},
+    'screenshot': {icon: 'camera-photo-symbolic', tap: c => c._system.screenshot()},
+    'lock': {icon: 'system-lock-screen-symbolic', tap: c => c._system.lockScreen()},
+    'do-not-disturb': {
+        icon: c => c._system.doNotDisturb ? 'notifications-disabled-symbolic'
+            : 'preferences-system-notifications-symbolic',
+        active: c => c._system.doNotDisturb, tap: c => c._system.toggleDoNotDisturb(),
+    },
+    'night-light': {
+        icon: c => c._system.nightLight ? 'night-light-symbolic' : 'night-light-disabled-symbolic',
+        active: c => c._system.nightLight, tap: c => c._system.toggleNightLight(),
+    },
+    'mic-mute': {
+        icon: c => c._system.micMuted ? 'microphone-sensitivity-muted-symbolic'
+            : 'audio-input-microphone-symbolic',
+        active: c => c._system.micMuted, tap: c => c._system.toggleMic(),
+    },
+    'overview': {symbol: 'mission-control', icon: 'focus-windows-symbolic', tap: c => c._system.toggleOverview()},
+    'apps': {symbol: 'launchpad', icon: 'view-app-grid-symbolic', tap: c => c._system.showApps()},
+    'settings': {icon: 'emblem-system-symbolic', tap: c => c._system.openSettings()},
+    // expanded strip and sliders
+    'brightness-down': {symbol: 'sun-small', icon: 'display-brightness-symbolic', tap: c => c._system.stepBrightness(false)},
+    'brightness-up': {symbol: 'sun-large', icon: 'display-brightness-symbolic', tap: c => c._system.stepBrightness(true)},
+    'keyboard-down': {symbol: 'keyboard-low', icon: 'keyboard-brightness-symbolic', tap: c => c._system.stepKeyboard(false)},
+    'keyboard-up': {symbol: 'keyboard-high', icon: 'keyboard-brightness-symbolic', tap: c => c._system.stepKeyboard(true)},
+    'volume-down': {symbol: 'speaker-1', icon: 'audio-volume-low-symbolic', tap: c => c._system.stepVolume(false)},
+    'volume-up': {symbol: 'speaker-3', icon: 'audio-volume-high-symbolic', tap: c => c._system.stepVolume(true)},
+};
+
+const value = (v, c) => typeof v === 'function' ? v(c) : v;
 
 export class Controller {
     constructor(settings) {
@@ -52,13 +120,14 @@ export class Controller {
         this._settings = settings ?? Extension.lookupByUUID('t1-touchbar@t1linux')
             .getSettings('org.gnome.shell.extensions.t1-touchbar');
         this._settingsId = 0;
-        this._keyboardIds = [];
+        this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._hello = null;
-        this._mode = 'collapsed';
+        this._mode = null;
         this._previousMode = 'collapsed';
         this._timeoutId = 0;
         this._renderId = 0;
         this._drag = null;
+        this._theme = null;
         this._link = new SceneLink({
             onHello: hello => this._onHello(hello),
             onEvent: event => this._onEvent(event),
@@ -67,19 +136,27 @@ export class Controller {
             },
         });
         this._tiles = new Tiles(this._link);
+        this._icons = new IconResolver();
         this._system = new SystemControls(() => this._queueRender());
-        this._media = new MediaControls();
+        this._nowPlaying = new NowPlaying(() => this._queueRender());
+        this._notifications = new NotificationWatcher(() => this._queueRender());
+        this._notifications.available = () =>
+            !!this._hello && this._settings.get_string('notification-style') !== 'off';
+        this._fkeys = new FunctionKeys();
         this._presence = new Presence(() => this._sendPresence());
         this._fingerprint = new FingerprintRecovery();
     }
 
     enable() {
-        this._settingsId = this._settings.connect('changed::show-escape', () => this._render());
-        this._keyboardIds = ['keyboard-escape', 'grave-to-lsgt'].map(key =>
-            this._settings.connect(`changed::${key}`, () => this._applyKeyboard()));
+        this._settingsId = this._settings.connect('changed', (_s, key) => this._onSetting(key));
+        this._interface.connectObject('changed::accent-color', () => this._onSetting('theme'),
+            'changed::icon-theme', () => this._onSetting('icon-set'), this);
+        this._loadSettings();
         this._applyKeyboard();
         this._fingerprint.start();
         this._presence.start();
+        this._nowPlaying.start();
+        this._notifications.start();
         this._link.start();
     }
 
@@ -88,18 +165,49 @@ export class Controller {
             this._settings.disconnect(this._settingsId);
             this._settingsId = 0;
         }
-        for (const id of this._keyboardIds)
-            this._settings.disconnect(id);
-        this._keyboardIds = [];
+        this._interface.disconnectObject(this);
         this._clearTimeout();
         if (this._renderId) {
             GLib.source_remove(this._renderId);
             this._renderId = 0;
         }
         this._system.destroy();
+        this._nowPlaying.stop();
+        this._notifications.stop();
+        this._fkeys.destroy();
         this._presence.stop();
         this._fingerprint.stop();
         this._link.stop();
+    }
+
+    _onSetting(key) {
+        if (KEYBOARD_KEYS.includes(key)) {
+            this._applyKeyboard();
+            return;
+        }
+        if (THEME_KEYS.includes(key) || key === 'icon-set')
+            this._theme = null;
+        this._loadSettings();
+        if (key === 'default-mode')
+            this._goDefault();
+        this._queueRender();
+    }
+
+    _loadSettings() {
+        const s = this._settings;
+        this._icons.iconSet = s.get_string('icon-set');
+        this._notifications.timeoutMs = s.get_uint('notification-timeout') * 1000;
+        this._mode ??= this._defaultMode();
+    }
+
+    _defaultMode() {
+        const mode = this._settings.get_string('default-mode');
+        return mode === 'function-keys' ? 'fkeys' : mode === 'expanded' ? 'expanded' : 'collapsed';
+    }
+
+    _themeNow() {
+        this._theme ??= resolveTheme(this._settings);
+        return this._theme;
     }
 
     _onHello(hello) {
@@ -126,16 +234,36 @@ export class Controller {
         this._render();
     }
 
+    _goDefault() {
+        this._clearTimeout();
+        this._previousMode = this._mode;
+        this._mode = this._defaultMode();
+        this._drag = null;
+        this._render();
+    }
+
+    _sliderTimeoutMs() {
+        return this._settings.get_uint('slider-timeout') * 1000;
+    }
+
+    _expandedTimeoutMs() {
+        if (this._defaultMode() === 'expanded')
+            return 0;
+        return this._settings.get_uint('expanded-timeout') * 1000;
+    }
+
+    // How long a non-default collapsed strip stays before the default returns.
+    _returnTimeoutMs() {
+        return (this._settings.get_uint('expanded-timeout') || 30) * 1000;
+    }
+
     _armTimeout(timeoutMs) {
         this._clearTimeout();
         if (timeoutMs <= 0)
             return;
         this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
             this._timeoutId = 0;
-            this._previousMode = this._mode;
-            this._mode = 'collapsed';
-            this._drag = null;
-            this._render();
+            this._goDefault();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -165,28 +293,51 @@ export class Controller {
     }
 
     _onTap(id, repeat) {
-        const s = this._system;
-        switch (id) {
-        case 'strip-expand': this._setMode('expanded', EXPANDED_TIMEOUT_MS); return;
-        case 'close': this._drag = null; this._setMode('collapsed'); return;
-        case 'strip-brightness': this._setMode('slider-brightness', TAPPED_SLIDER_TIMEOUT_MS); return;
-        case 'strip-volume': this._setMode('slider-volume', TAPPED_SLIDER_TIMEOUT_MS); return;
-        case 'mute': s.toggleMute(); break;
-        case 'brightness-down': s.stepBrightness(false); break;
-        case 'brightness-up': s.stepBrightness(true); break;
-        case 'keyboard-down': s.stepKeyboard(false); break;
-        case 'keyboard-up': s.stepKeyboard(true); break;
-        case 'volume-down': s.stepVolume(false); break;
-        case 'volume-up': s.stepVolume(true); break;
-        case 'overview': s.toggleOverview(); break;
-        case 'apps': s.showApps(); break;
-        case 'media-previous': this._media.call('Previous'); break;
-        case 'media-play-pause': this._media.call('PlayPause'); break;
-        case 'media-next': this._media.call('Next'); break;
-        default: return;
+        if (id === 'strip-expand') {
+            this._setMode('expanded', this._expandedTimeoutMs());
+            return;
         }
+        if (id === 'fkeys-strip') {
+            this._setMode('collapsed', STRIP_FROM_FKEYS_TIMEOUT_MS);
+            return;
+        }
+        if (id === 'close') {
+            this._drag = null;
+            // Closing goes one level down: slider/expanded -> collapsed,
+            // or back to the default when that is the strip anyway.
+            const target = this._defaultMode() === 'fkeys' ? 'fkeys' : 'collapsed';
+            this._setMode(target, target === this._defaultMode() ? 0 : this._returnTimeoutMs());
+            return;
+        }
+        if (id === 'notif') {
+            this._notifications.activateCurrent();
+            return;
+        }
+        if (id === 'notif-close') {
+            this._notifications.hideCurrent();
+            return;
+        }
+        let m;
+        if ((m = /^badge-(\d+)$/.exec(id))) {
+            this._notifications.activateBadge(Number(m[1]));
+            return;
+        }
+        if ((m = /^fkey-(\d+)$/.exec(id))) {
+            this._fkeys.press(Number(m[1]));
+            return;
+        }
+        const name = id.replace(/^(strip|np)-/, '');
+        const def = CATALOG[name];
+        if (!def)
+            return;
+        if (def.slider && id.startsWith('strip-')) {
+            this._setMode(`slider-${def.slider}`, this._sliderTimeoutMs());
+            return;
+        }
+        def.tap?.(this);
         if (this._mode === 'expanded' && !repeat)
-            this._armTimeout(EXPANDED_TIMEOUT_MS);
+            this._armTimeout(this._expandedTimeoutMs());
+        this._queueRender();
     }
 
     _sliderTarget() {
@@ -197,11 +348,11 @@ export class Controller {
         return null;
     }
 
-    _setLevel(target, value) {
+    _setLevel(target, level) {
         if (target === 'brightness')
-            this._system.brightness = value;
+            this._system.brightness = level;
         else if (target === 'volume')
-            this._system.setVolume(value);
+            this._system.setVolume(level);
     }
 
     _level(target) {
@@ -214,7 +365,7 @@ export class Controller {
             return;
         this._setLevel(target, event.value / 1000);
         // Keep a tapped-open slider up while it is used.
-        this._armTimeout(event.phase === 'end' ? TAPPED_SLIDER_TIMEOUT_MS : 0);
+        this._armTimeout(event.phase === 'end' ? this._sliderTimeoutMs() : 0);
     }
 
     // Press-and-slide on the strip's brightness or volume button.
@@ -247,6 +398,31 @@ export class Controller {
         }
     }
 
+    // ---- look
+
+    // Item fields for a catalog button: a renderer symbol or an icon tile.
+    _look(name) {
+        const def = CATALOG[name];
+        if (!def)
+            return {};
+        const look = this._icons.resolve({symbol: value(def.symbol, this), icon: value(def.icon, this)}, ICON_SIZE);
+        if (!look)
+            return {};
+        if (look.symbol)
+            return {symbol: look.symbol};
+        const tile = this._tiles.icon(look.path, ICON_SIZE, look.symbolic ? this._themeNow().glyph : null);
+        return tile ? {tile} : {};
+    }
+
+    _style(name) {
+        return value(CATALOG[name]?.active, this) ? {style: 'accent'} : {};
+    }
+
+    _text(string, options = {}) {
+        const key = this._tiles.text(string, {size: TEXT_SIZE, color: this._themeNow().glyph, ...options});
+        return key ? {key, width: this._tiles.width(key)} : null;
+    }
+
     // ---- layout
 
     _showEscape() {
@@ -268,31 +444,33 @@ export class Controller {
         });
     }
 
+    _stripButtons() {
+        return this._settings.get_strv('strip-buttons')
+            .filter(name => CATALOG[name] && value(CATALOG[name].available ?? true, this));
+    }
+
     // The collapsed strip, left to right: one container at the right edge.
     _collapsedLayout() {
-        const s = this._system;
-        const slots = [];
-        if (s.hasVolume) {
-            slots.push(['mute', STRIP_BUTTON, 'speaker-mute', false]);
-            slots.push(['strip-volume', STRIP_BUTTON, s.volumeSymbol(), true]);
-        }
-        if (s.hasBrightness)
-            slots.push(['strip-brightness', STRIP_BUTTON, 'sun', true]);
-        slots.push(['strip-expand', STRIP_CHEVRON, 'chevron-left', false]);
+        const button = BUTTON_SIZES[this._settings.get_string('button-size')] ?? BUTTON_SIZES.normal;
+        const names = this._stripButtons();
+        // Left to right: the expand chevron, then the chosen buttons.
+        const slots = names.map(name => [`strip-${name}`, button, name, !!CATALOG[name].slider]);
+        slots.unshift(['strip-expand', STRIP_CHEVRON, null, false]);
         let x = this._hello.width;
         const layout = [];
-        for (const [id, width, symbol, draggable] of slots) {
+        for (const [id, width, name, draggable] of slots.reverse()) {
             x -= width;
-            layout.unshift({id, x, width, symbol, draggable});
+            layout.unshift({id, x, width, name, draggable});
             x -= DIVIDER;
         }
-        return layout;
+        // Never let a long button list run past the left edge.
+        return layout.filter(slot => slot.x >= this._left() + EDGE_GAP);
     }
 
     _anchorCenter(anchor) {
         const slot = this._collapsedLayout().find(item => item.id === anchor);
         return slot ? slot.x + Math.floor(slot.width / 2)
-            : this._hello.width - STRIP_BUTTON / 2;
+            : this._hello.width - BUTTON_SIZES.normal / 2;
     }
 
     _sliderPlateX(target) {
@@ -312,24 +490,141 @@ export class Controller {
         if (!this._hello)
             return;
         let items;
-        if (this._mode === 'expanded')
+        const style = this._settings.get_string('notification-style');
+        const current = this._notifications.current;
+        if (current && style === 'fullwidth' && !this._sliderTarget())
+            items = this._fullwidthNotification(current);
+        else if (this._mode === 'expanded')
             items = this._expanded();
         else if (this._sliderTarget())
             items = this._slider(this._sliderTarget());
+        else if (this._mode === 'fkeys')
+            items = this._functionKeys(current && style === 'banner' ? current : null);
         else
-            items = this._collapsed();
-        this._link.send({type: 'scene', items, ...this._showEscape() ? {} : {escape: false}});
+            items = this._collapsed(style);
+        this._link.send({
+            type: 'scene', items, theme: this._themeNow().wire,
+            ...this._showEscape() ? {} : {escape: false},
+        });
     }
 
-    _collapsed() {
+    _collapsed(notificationStyle) {
         // Coming back from a slider, its button grows back out of it.
-        const back = this._previousMode.startsWith('slider-') ? {from: 'slider-plate'} : {};
+        const back = this._previousMode?.startsWith('slider-') ? {from: 'slider-plate'} : {};
         const layout = this._collapsedLayout();
-        return layout.map(({id, x, width, symbol, draggable}, index) => ({
-            id, x, width, symbol,
+        const strip = layout.map(({id, x, width, name, draggable}, index) => ({
+            id, x, width,
+            ...name ? {...this._look(name), ...this._style(name)} : {symbol: 'chevron-left'},
             ...draggable ? {draggable: true, ...back} : {},
             ...joinFor(index, layout.length),
         }));
+        const regionEnd = (layout[0]?.x ?? this._hello.width) - GROUP_GAP;
+        return [...this._appRegion(this._left() + EDGE_GAP, regionEnd, notificationStyle), ...strip];
+    }
+
+    // Left of the strip: banner > badges + now playing.
+    _appRegion(start, end, notificationStyle) {
+        if (end - start < 120)
+            return [];
+        const current = this._notifications.current;
+        if (current && notificationStyle === 'banner')
+            return this._banner(current, start, end, 'notif');
+        const items = [];
+        let x = start;
+        if (notificationStyle === 'badge') {
+            this._notifications.badges.forEach((badge, i) => {
+                if (x + BADGE_WIDTH > end)
+                    return;
+                const icon = this._appIcon(badge.source.icon, 36);
+                items.push({id: `badge-${i}`, x, width: BADGE_WIDTH});
+                if (icon)
+                    items.push({id: `badge-${i}-icon`, x: x + 12, width: 44, kind: 'label', style: 'none', tile: icon});
+                const count = this._text(String(badge.notifications.size), {weight: 'bold', color: this._themeNow().accent});
+                if (count)
+                    items.push({id: `badge-${i}-count`, x: x + 62, width: Math.min(36, count.width), kind: 'label', style: 'none', tile: count.key});
+                x += BADGE_WIDTH + EDGE_GAP;
+            });
+            if (items.length)
+                x += GROUP_GAP - EDGE_GAP;
+        }
+        if (this._settings.get_boolean('now-playing'))
+            items.push(...this._nowPlayingItems(x, end));
+        return items;
+    }
+
+    _nowPlayingItems(start, end) {
+        const active = this._nowPlaying.active;
+        if (!active || end - start < MIN_NOW_PLAYING)
+            return [];
+        const buttons = ['previous', 'play-pause', 'next'];
+        const infoEnd = end - buttons.length * MEDIA_BUTTON - (buttons.length - 1) * DIVIDER - EDGE_GAP;
+        const items = [{id: 'np-info', x: start, width: infoEnd - start, kind: 'label'}];
+        const label = active.artist ? `${active.title}  ·  ${active.artist}` : active.title;
+        const text = this._text(label, {maxWidth: infoEnd - start - 28});
+        if (text)
+            items.push({id: 'np-text', x: start + 14, width: text.width, kind: 'label', style: 'none', tile: text.key});
+        let x = infoEnd + EDGE_GAP;
+        buttons.forEach((name, index) => {
+            items.push({id: `np-${name}`, x, width: MEDIA_BUTTON, ...this._look(name), ...joinFor(index, buttons.length)});
+            x += MEDIA_BUTTON + DIVIDER;
+        });
+        return items;
+    }
+
+    _appIcon(gicon, size) {
+        const path = this._icons.lookupGicon(gicon, size);
+        return path ? this._tiles.icon(path, size, null) : null;
+    }
+
+    // [icon  Title  body text …                ] (×)
+    _banner(current, start, end, id, size = TEXT_SIZE) {
+        const {notification, source} = current;
+        const plateEnd = end - NOTIFICATION_CLOSE - EDGE_GAP;
+        const items = [{id, x: start, width: plateEnd - start}];
+        let x = start + 12;
+        const icon = this._appIcon(notification.gicon ?? source.icon, APP_ICON_SIZE);
+        if (icon) {
+            items.push({id: `${id}-icon`, x, width: 48, kind: 'label', style: 'none', tile: icon});
+            x += 56;
+        }
+        const title = plainText(notification.title || source.title || '');
+        const titleTile = title ? this._text(title, {size, weight: 'bold', maxWidth: Math.max(60, Math.floor((plateEnd - x) * 0.5))}) : null;
+        if (titleTile) {
+            items.push({id: `${id}-title`, x, width: titleTile.width, kind: 'label', style: 'none', tile: titleTile.key});
+            x += titleTile.width + 16;
+        }
+        const body = this._settings.get_boolean('notification-body') ? plainText(notification.body ?? '') : '';
+        if (body && plateEnd - x > 60) {
+            const bodyTile = this._text(body, {size, maxWidth: plateEnd - x - 12, color: this._themeNow().dim});
+            if (bodyTile)
+                items.push({id: `${id}-body`, x, width: bodyTile.width, kind: 'label', style: 'none', tile: bodyTile.key});
+        }
+        items.push({id: `${id}-close`, x: end - NOTIFICATION_CLOSE, width: NOTIFICATION_CLOSE, style: 'circle', symbol: 'close'});
+        return items;
+    }
+
+    _fullwidthNotification(current) {
+        return this._banner(current, this._left() + EDGE_GAP, this._hello.width - EDGE_GAP, 'notif', TEXT_SIZE + 2);
+    }
+
+    _functionKeys(banner) {
+        const left = this._left() + EDGE_GAP;
+        const chevronX = this._hello.width - STRIP_CHEVRON;
+        const end = chevronX - GROUP_GAP;
+        const items = [];
+        if (banner) {
+            items.push(...this._banner(banner, left, end, 'notif'));
+        } else {
+            const gap = 8;
+            const width = Math.floor((end - left - 11 * gap) / 12);
+            for (let n = 1; n <= 12; n++) {
+                const x = left + (n - 1) * (width + gap);
+                const label = this._text(`F${n}`);
+                items.push({id: `fkey-${n}`, x, width, ...label ? {tile: label.key} : {}});
+            }
+        }
+        items.push({id: 'fkeys-strip', x: chevronX, width: STRIP_CHEVRON, symbol: 'chevron-left'});
+        return items;
     }
 
     _expanded() {
@@ -337,26 +632,12 @@ export class Controller {
         const left = this._left();
         const s = this._system;
         const groups = [
-            s.hasBrightness ? [
-                ['brightness-down', 'sun-small', true],
-                ['brightness-up', 'sun-large', true],
-            ] : [],
-            [['overview', 'mission-control']],
-            [['apps', 'launchpad']],
-            [
-                ['keyboard-down', 'keyboard-low', true],
-                ['keyboard-up', 'keyboard-high', true],
-            ],
-            [
-                ['media-previous', 'rewind'],
-                ['media-play-pause', 'play-pause'],
-                ['media-next', 'fast-forward'],
-            ],
-            s.hasVolume ? [
-                ['mute', 'speaker-mute'],
-                ['volume-down', 'speaker-1', true],
-                ['volume-up', 'speaker-3', true],
-            ] : [],
+            s.hasBrightness ? [['brightness-down', true], ['brightness-up', true]] : [],
+            [['overview']],
+            [['apps']],
+            [['keyboard-down', true], ['keyboard-up', true]],
+            [['previous'], ['play-pause'], ['next']],
+            s.hasVolume ? [['mute'], ['volume-down', true], ['volume-up', true]] : [],
         ].filter(group => group.length);
         const count = groups.reduce((n, group) => n + group.length, 0);
         const start = left + EDGE_GAP;
@@ -366,9 +647,10 @@ export class Controller {
         const items = [{id: 'close', x: start, width: CLOSE_ZONE, style: 'circle', symbol: 'close'}];
         let x = first;
         for (const group of groups) {
-            group.forEach(([id, symbol, repeat = false], index) => {
+            group.forEach(([name, repeat = false], index) => {
                 items.push({
-                    id, x, width: buttonWidth, repeat, symbol,
+                    id: name, x, width: buttonWidth, repeat,
+                    ...this._look(name), ...this._style(name),
                     ...joinFor(index, group.length),
                 });
                 x += buttonWidth + DIVIDER;
@@ -386,11 +668,11 @@ export class Controller {
         const plate = this._sliderPlateX(target);
         const bounds = this._sliderBounds(target);
         const [low, high] = target === 'brightness'
-            ? ['sun-small', 'sun-large']
-            : ['speaker-1', 'speaker-3'];
-        const icon = (id, center, symbol) => ({
+            ? ['brightness-down', 'brightness-up']
+            : ['volume-down', 'volume-up'];
+        const icon = (id, center, name) => ({
             id, x: plate + center - height / 2, width: height,
-            kind: 'label', style: 'none', symbol, from: anchor,
+            kind: 'label', style: 'none', ...this._look(name), from: anchor,
         });
         const close = this._anchorCenter(anchor);
         return [
@@ -418,4 +700,12 @@ function joinFor(index, count) {
     if (index === count - 1)
         return {join: 'left'};
     return {join: 'both'};
+}
+
+// Notification text may carry Pango markup; the Touch Bar shows plain text.
+function plainText(text) {
+    return text.replace(/<[^>]*>/g, '')
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ').trim();
 }

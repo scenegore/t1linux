@@ -21,5 +21,91 @@
       <summary>Move ` and ~ to the key next to Left Shift</summary>
       <description>Only used with keyboard-escape=grave. ISO keyboards have an extra key next to Left Shift that the US layout fills with a duplicate of &lt; and &gt;.</description>
     </key>
+    <!-- Layout -->
+    <key name="default-mode" type="s">
+      <choices>
+        <choice value="collapsed"/>
+        <choice value="expanded"/>
+        <choice value="function-keys"/>
+      </choices>
+      <default>'collapsed'</default>
+      <summary>What the Touch Bar shows by default</summary>
+      <description>collapsed (macOS Control Strip), expanded (full Control Strip) or function-keys (F1–F12, with a button to open the strip).</description>
+    </key>
+    <key name="strip-buttons" type="as">
+      <default>['brightness', 'volume', 'mute']</default>
+      <summary>Buttons in the collapsed Control Strip, left to right</summary>
+      <description>Any of: mute, volume, brightness, play-pause, previous, next, screenshot, lock, do-not-disturb, night-light, mic-mute, overview, apps, settings. volume and brightness open sliders.</description>
+    </key>
+    <key name="now-playing" type="b">
+      <default>true</default>
+      <summary>Show the playing song in the empty area</summary>
+      <description>Title, artist and media buttons of the active MPRIS player.</description>
+    </key>
+    <key name="button-size" type="s">
+      <choices>
+        <choice value="compact"/>
+        <choice value="normal"/>
+        <choice value="large"/>
+      </choices>
+      <default>'normal'</default>
+      <summary>Width of the Control Strip buttons</summary>
+    </key>
+    <key name="slider-timeout" type="u">
+      <range min="1" max="60"/>
+      <default>5</default>
+      <summary>Seconds a tapped slider stays open</summary>
+    </key>
+    <key name="expanded-timeout" type="u">
+      <range min="0" max="600"/>
+      <default>30</default>
+      <summary>Seconds the expanded strip stays open (0 = until closed)</summary>
+    </key>
+    <!-- Appearance -->
+    <key name="theme" type="s">
+      <default>'macos'</default>
+      <summary>Colour theme</summary>
+      <description>macos, graphite, oled, contrast, gnome, nord, dracula, gruvbox, catppuccin.</description>
+    </key>
+    <key name="accent-color" type="s">
+      <default>''</default>
+      <summary>Accent colour override (#rrggbb, empty = the theme's)</summary>
+    </key>
+    <key name="corner-style" type="s">
+      <choices>
+        <choice value="theme"/>
+        <choice value="square"/>
+        <choice value="rounded"/>
+        <choice value="pill"/>
+      </choices>
+      <default>'theme'</default>
+      <summary>Button corner shape</summary>
+    </key>
+    <key name="icon-set" type="s">
+      <default>'builtin'</default>
+      <summary>Icons on the Touch Bar</summary>
+      <description>builtin (Touch Bar symbols), system (the GNOME icon theme) or the name of an installed icon theme.</description>
+    </key>
+    <!-- Notifications -->
+    <key name="notification-style" type="s">
+      <choices>
+        <choice value="off"/>
+        <choice value="banner"/>
+        <choice value="fullwidth"/>
+        <choice value="badge"/>
+      </choices>
+      <default>'off'</default>
+      <summary>How notifications show on the Touch Bar</summary>
+      <description>off, banner (in the empty area), fullwidth (covers the bar for a moment) or badge (app icons with a count until tapped).</description>
+    </key>
+    <key name="notification-timeout" type="u">
+      <range min="2" max="60"/>
+      <default>11</default>
+      <summary>Seconds a banner or full-width notification stays</summary>
+    </key>
+    <key name="notification-body" type="b">
+      <default>true</default>
+      <summary>Show the notification text, not only the title</summary>
+    </key>
   </schema>
 </schemalist>
