@@ -172,6 +172,8 @@ export class NotificationWatcher {
         this._badges.delete(source);
         this._badges.set(source, badge);
         this.current = {source, notification, app: appFor(source)};
+        // The next scene lights the Touch Bar if it dimmed or went dark idle.
+        this.wakePending = true;
         this._clearTimeout();
         this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutMs, () => {
             this._timeoutId = 0;

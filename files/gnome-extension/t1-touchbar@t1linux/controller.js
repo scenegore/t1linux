@@ -502,8 +502,11 @@ export class Controller {
             items = this._functionKeys(current && style === 'banner' ? current : null);
         else
             items = this._collapsed(style);
+        const wake = this._notifications.wakePending && style !== 'off';
+        this._notifications.wakePending = false;
         this._link.send({
             type: 'scene', items, theme: this._themeNow().wire,
+            ...wake ? {wake: true} : {},
             ...this._showEscape() ? {} : {escape: false},
         });
     }
