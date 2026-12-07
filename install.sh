@@ -27,17 +27,17 @@ kver=$(uname -r)
 has_dgpu=0; [ -e /sys/bus/pci/devices/0000:01:00.0 ] && has_dgpu=1
 
 # --- 1. out-of-tree kernel modules ----------------------------------------------------
-# NOTE: built for the RUNNING kernel only. After a kernel update they must be rebuilt
-# (TODO: kernel-install plugin). Do not install dkms just for this: on Fedora it pulls
-# kernel-devel-matched, which drags in a newer kernel-core.
-[ -d /usr/src/kernels/$kver ] || die "missing kernel-devel for $kver (dnf install kernel-devel-$kver)"
-mods="mbp_gmux_igd mbp_iecs mbp_tbpwr"
-[ $has_dgpu = 1 ] && mods="$mods mbp_baco mbp_dgpu_pm"
-for m in $mods; do
-    run make -C /usr/src/kernels/$kver M="$here/modules/$m" modules
-    run install -D -m 0644 "$here/modules/$m/$m.ko" /lib/modules/$kver/extra/$m.ko
-done
-run depmod -a "$kver"
+# DKMS package mbp-modules (all five; only the configs below decide what loads), so
+# every new kernel gets them automatically. dkms pulls kernel-devel-matched, which can
+# install the newest kernel too: make sure it is complete (kernel, kernel-modules,
+# kernel-modules-extra) before rebooting into it. Mark dkms as user-installed, or
+# removing an old kernel-devel-matched later also removes dkms.
+command -v dkms >/dev/null || run dnf -y install dkms
+run dnf mark user dkms
+run rm -rf /usr/src/mbp-modules-0.1
+run cp -r "$here/modules" /usr/src/mbp-modules-0.1
+dkms status mbp-modules/0.1 | grep -q . || run dkms add mbp-modules/0.1
+run dkms install mbp-modules/0.1 -k "$kver"
 
 # --- 2. helper scripts, units, rules, configs -------------------------------------------
 for f in "$here"/files/bin/*; do run install -D -m 0755 "$f" /usr/local/sbin/$(basename "$f"); done

@@ -1,0 +1,2 @@
+# All t1linux kernel modules; built together by DKMS (dkms.conf).
+obj-m += mbp_baco/ mbp_dgpu_pm/ mbp_gmux_igd/ mbp_iecs/ mbp_tbpwr/

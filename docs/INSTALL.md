@@ -57,6 +57,12 @@ applying, in order (run `patch -p1` in the snd_hda_macbookpro source directory):
   switches to the headset mic (the "Mic Jack" always reads unplugged) and the headset mic is
   about 30 dB too quiet. Gain can be changed with the module options `headset_mic_volume`
   (-97..12 dB, default 12) and `headset_mic_boost` (+20 dB, default on)
+- `patches/snd_hda_macbookpro/0004-kernel-7.3-jack-list.patch`: needed to build on kernel 7.3+
+  (the jack table became a linked list); no change on older kernels
+- `patches/snd_hda_macbookpro/0005-offline-kernel-source-cache.patch`: the driver build downloads
+  the kernel source from kernel.org; this keeps each download in `/var/cache/snd_hda_macbookpro`
+  and uses it from there. Put `linux-<version>.tar.xz` for the next kernel there before an
+  offline `dnf system-upgrade`, which has no network while DKMS builds
 
 `install.sh` also enables `mbp-audio-jackfix` for every user. The driver sets up the mic only
 when a recording starts, so after a plug change during a recording the service briefly reopens
@@ -96,6 +102,6 @@ Reboot, then `sudo tools/mbp-check --power`, then work through [TESTING.md](TEST
 
 ## After a kernel update
 
-Until there is a kernel-install plugin: rebuild the modules for the new kernel (`install.sh`
-does it for the running kernel), copy the kernel command line options to the new entry
-(`grubby --info=ALL`), and rebuild its initramfs.
+Nothing to do by hand: DKMS builds `mbp-modules`, `snd_hda_macbookpro` and `t1bridge-dkms` for
+the new kernel before its initramfs is made, and the kernel command line comes from
+`GRUB_CMDLINE_LINUX`. Check with `dkms status` and `grubby --info=DEFAULT` before rebooting.
