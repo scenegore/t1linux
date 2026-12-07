@@ -1,5 +1,10 @@
 # Install guide (draft)
 
+> [!WARNING]
+> Work in progress, tested on one machine only. It worked for me, but it may not work for
+> you. Use it at your own risk; I'm not responsible for any damage. See the
+> [README](../README.md) for the full note.
+
 Order matters: boot setup first (panel on Intel), then this repo's installer, then the
 upstream projects. Keep a backup of the ESP and `/boot` before starting, and **never touch
 the `EFI/APPLE` folder** (it holds the T1's FDRData, which Touch ID needs).
