@@ -1,0 +1,106 @@
+#!/usr/bin/python3 -I
+# mbp-wifi-akmfix: let the BCM43602 (brcmfmac) join WPA2-Enterprise networks such as eduroam.
+#
+# Problem: many enterprise APs offer both WPA-EAP (AKM 1) and WPA-EAP-SHA256 (AKM 5).
+# NetworkManager always hands wpa_supplicant "WPA-EAP ... WPA-EAP-SHA256" and wpa_supplicant
+# prefers SHA256. The 2015 BCM43602 firmware cannot do the SHA256 AKMs, refuses the connect,
+# and brcmfmac reports it as "CTRL-EVENT-ASSOC-REJECT status_code=16" over and over.
+# NetworkManager has no setting to drop the SHA256 AKMs (pmf=disable does not).
+#
+# Fix: watch wpa_supplicant over D-Bus and remove the SHA256 AKMs from every network that is
+# added on a brcmfmac interface. wpa_supplicant re-reads key_mgmt on each attempt, so at worst
+# the first attempt fails and the retry 3 s later succeeds. No driver or NM changes.
+import os, sys
+from gi.repository import Gio, GLib
+
+STRIP = set(os.environ.get("MBP_AKM_STRIP", "WPA-EAP-SHA256 WPA-PSK-SHA256").split())
+DEBUG = bool(os.environ.get("MBP_AKM_DEBUG"))
+DRIVERS = set(os.environ.get("MBP_AKM_DRIVERS", "brcmfmac").split())
+SVC, ROOT = "fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1"
+IFACE, NET = SVC + ".Interface", SVC + ".Network"
+
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+handled_ifaces = set()
+
+def log(msg):
+    print(msg, flush=True)
+
+def get_prop(path, iface, name):
+    r = bus.call_sync(SVC, path, "org.freedesktop.DBus.Properties", "Get",
+                      GLib.Variant("(ss)", (iface, name)), GLib.VariantType("(v)"),
+                      Gio.DBusCallFlags.NONE, 5000, None)
+    return r.unpack()[0]
+
+def driver_of(ifname):
+    try:
+        return os.path.basename(os.readlink(f"/sys/class/net/{ifname}/device/driver"))
+    except OSError:
+        return ""
+
+def fix_network(npath, props=None):
+    try:
+        if props is None:
+            props = get_prop(npath, NET, "Properties")
+        km = props.get("key_mgmt", "")
+        akms = km.split()
+        keep = [a for a in akms if a not in STRIP]
+        if not keep or keep == akms:
+            return
+        bus.call_sync(SVC, npath, "org.freedesktop.DBus.Properties", "Set",
+                      GLib.Variant("(ssv)", (NET, "Properties",
+                                   GLib.Variant("a{sv}", {"key_mgmt": GLib.Variant("s", " ".join(keep))}))),
+                      None, Gio.DBusCallFlags.NONE, 5000, None)
+        log(f"{npath} ssid={props.get('ssid', '?')}: key_mgmt '{km}' -> '{' '.join(keep)}'")
+    except GLib.Error as e:
+        log(f"{npath}: {e.message}")
+
+def add_iface(ipath):
+    if ipath in handled_ifaces:
+        return
+    try:
+        ifname = get_prop(ipath, IFACE, "Ifname")
+    except GLib.Error:
+        return
+    drv = driver_of(ifname)
+    if drv not in DRIVERS:
+        return
+    handled_ifaces.add(ipath)
+    log(f"watching {ifname} ({drv}) {ipath}")
+    try:
+        for n in get_prop(ipath, IFACE, "Networks"):
+            fix_network(n)
+    except GLib.Error:
+        pass
+
+def on_signal(conn, sender, path, iface, signal, params):
+    if DEBUG:
+        log(f"signal {sender} {path} {iface}.{signal}")
+    if iface == SVC and signal == "InterfaceAdded":
+        add_iface(params.unpack()[0])
+    elif iface == SVC and signal == "InterfaceRemoved":
+        handled_ifaces.discard(params.unpack()[0])
+    elif iface == IFACE and signal in ("NetworkAdded", "NetworkSelected") and path in handled_ifaces:
+        # read the network fresh: the copy inside NetworkAdded can be incomplete;
+        # NetworkSelected comes right before the connect attempt
+        fix_network(params.unpack()[0])
+
+def scan_existing():
+    try:
+        for i in get_prop(ROOT, SVC, "Interfaces"):
+            add_iface(i)
+    except GLib.Error as e:
+        log(f"wpa_supplicant not reachable yet: {e.message}")
+
+def on_owner(conn, name, owner):
+    if owner:
+        handled_ifaces.clear()
+        scan_existing()
+
+# sender left unset: GDBus did not deliver with the well-known name; the interface names are wpa_supplicant's own
+bus.signal_subscribe(None, SVC, "InterfaceAdded", None, None, Gio.DBusSignalFlags.NONE, on_signal)
+bus.signal_subscribe(None, SVC, "InterfaceRemoved", None, None, Gio.DBusSignalFlags.NONE, on_signal)
+bus.signal_subscribe(None, IFACE, "NetworkAdded", None, None, Gio.DBusSignalFlags.NONE, on_signal)
+bus.signal_subscribe(None, IFACE, "NetworkSelected", None, None, Gio.DBusSignalFlags.NONE, on_signal)
+Gio.bus_watch_name_on_connection(bus, SVC, Gio.BusNameWatcherFlags.NONE, on_owner, None)
+log(f"mbp-wifi-akmfix: stripping {' '.join(sorted(STRIP))} on drivers {' '.join(sorted(DRIVERS))}")
+GLib.MainLoop().run()

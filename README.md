@@ -32,6 +32,7 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 - Keyboard (incl. ISO), backlight, touchpad and gestures
 - Touch Bar (also on the login screen and after sleep), Touch ID enrolment
 - Speakers (also after sleep), Wi-Fi 2.4 + 5 GHz (also after sleep)
+- eduroam and other WPA2-Enterprise networks (see [Wi-Fi: eduroam](#wi-fi-eduroam-and-wpa2-enterprise))
 
 **Works, still needs a longer or hand test**
 
@@ -65,6 +66,35 @@ Works for OpenGL and Vulkan. Check it took effect with
 `cat /sys/bus/pci/devices/0000:01:00.0/power/runtime_status`: `active` while the app runs,
 `suspended` again a few seconds after it closes. The Radeon adds several watts, so on
 battery expect noticeably shorter runtime.
+
+## Wi-Fi: eduroam and WPA2-Enterprise
+
+Out of the box the BCM43602 cannot join many WPA2-Enterprise networks, eduroam included.
+The log shows `CTRL-EVENT-ASSOC-REJECT ... status_code=16` over and over, and the password
+is never even sent. The cause: these access points offer both WPA-EAP and the newer
+WPA-EAP-SHA256. NetworkManager always offers SHA256 as well (setting `pmf` to `disable`
+does not stop it), wpa_supplicant prefers it, and the card's 2015 firmware cannot do it, so
+the firmware refuses the connection.
+
+`mbp-wifi-akmfix.service` (installed and enabled by `install.sh`) watches wpa_supplicant
+over D-Bus and removes `WPA-EAP-SHA256` and `WPA-PSK-SHA256` from every network it is given
+on a `brcmfmac` card, right before it connects. Plain WPA-EAP then works first try. It
+changes nothing in the driver, NetworkManager or your connection profiles, and does nothing
+on other Wi-Fi cards. Its log: `journalctl -u mbp-wifi-akmfix`.
+
+**Set up eduroam with certificate checking.** Without it, a fake "eduroam" hotspot can
+collect your login. Most institutions use a certificate from a public authority, so you
+can trust the system certificates and pin the server name (ask your IT department, or look
+for `CTRL-EVENT-EAP-PEER-CERT depth=0 subject='/CN=...'` in `journalctl -u wpa_supplicant`
+after one connect):
+
+```sh
+nmcli con modify eduroam 802-1x.system-ca-certs yes \
+    802-1x.domain-suffix-match radius.your-school.example
+```
+
+If your institution has an eduroam CAT profile (<https://cat.eduroam.org>), its Linux
+installer sets this up for you.
 
 ## What's in here
 

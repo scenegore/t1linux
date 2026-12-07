@@ -1,0 +1,11 @@
+[Unit]
+Description=MBP: drop SHA256 AKMs the BCM43602 firmware cannot do (fixes eduroam / WPA2-Enterprise)
+After=dbus.service
+Before=NetworkManager.service
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/mbp-wifi-akmfix
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
