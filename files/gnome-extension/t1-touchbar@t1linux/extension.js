@@ -33,7 +33,7 @@ export default class T1TouchBarExtension extends Extension {
         const {Controller} = await import(url);
         if (!this._active || this._controller)
             return;
-        this._controller = new Controller();
+        this._controller = new Controller(this.getSettings());
         this._controller.enable();
     }
 }

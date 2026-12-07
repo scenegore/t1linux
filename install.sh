@@ -44,6 +44,8 @@ for f in "$here"/files/bin/*; do run install -D -m 0755 "$f" /usr/local/sbin/$(b
 for f in "$here"/files/systemd/*.service; do run install -D -m 0644 "$f" /etc/systemd/system/$(basename "$f"); done
 for f in "$here"/files/systemd/mbp-tb-sleep.service.d/*.conf; do   # timeout + post-resume refresh
     run install -D -m 0644 "$f" /etc/systemd/system/mbp-tb-sleep.service.d/$(basename "$f"); done
+for f in "$here"/files/systemd/user/*.service; do                 # per-user services
+    run install -D -m 0644 "$f" /etc/systemd/user/$(basename "$f"); done
 run install -D -m 0755 "$here"/files/system-sleep/mbp-suspend-stamp /usr/lib/systemd/system-sleep/mbp-suspend-stamp
 for f in "$here"/files/udev/*.rules; do
     case $(basename "$f") in 39-usbmuxd.rules) continue ;; esac   # only with t1bridge, see docs
@@ -79,6 +81,7 @@ units="$units mbp-wifi-akmfix.service"   # eduroam / WPA2-Enterprise on the BCM4
 [ $has_dgpu = 1 ] && units="$units mbp-dgpu-sleep.service"
 systemctl cat t1-touchbar-hw.service >/dev/null 2>&1 && units="$units mbp-t1-sleep.service"
 run systemctl enable $units
+run systemctl --global enable mbp-audio-jackfix.service   # mic after headset plug/unplug while recording
 run udevadm control --reload
 run dracut -f /boot/initramfs-$kver.img "$kver"
 

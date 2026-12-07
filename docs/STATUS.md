@@ -51,11 +51,12 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | Keyboard (applespi), ISO layout | ✅ | `applespi iso_layout=1` for ISO boards |
 | Keyboard backlight | ✅ | GNOME slider + Touch Bar buttons |
 | Touchpad, gestures | ✅ | libinput Apple SPI quirk |
-| Palm rejection / disable-while-typing | 🟡 | enabled, not tested by hand |
+| Palm rejection / disable-while-typing | 🟡 | enabled; no problems in daily typing, not fully tested |
 | Touch Bar (function keys, media, brightness) | ✅ | t1bridge + patches; relit after S3, no T1 wake from S3 |
 | Touch Bar on the login screen | ✅ | greeter added to the `t1bridge` group |
+| Touch Bar settings (hide Esc, keyboard Escape) | ✅ | extension preferences; keyboard Escape via XKB options in `~/.config/xkb` (` key, ` ~ moved next to Left Shift on ISO; or Caps Lock) |
 | Touch ID enrolment | ✅ | patched libfprint/fprintd |
-| Touch ID for login / sudo / unlock | 🟡 | PAM configured, broker restarts after S3; needs a hand test |
+| Touch ID for login / sudo / unlock | ✅ | `sudo` and unlock confirmed by hand. GNOME drops the finger method from the lock screen when the reader fails early after a wake; the Touch Bar extension restarts the prompt after resume (`fingerprint.js`), recheck pending |
 
 ## Audio / camera / radios
 
@@ -63,14 +64,16 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 |---|---|---|
 | Speakers | ✅ | davidjo snd_hda_macbookpro (CS8409) + S3 amp re-init patch |
 | Speakers after S3 | ✅ | |
-| Headphone jack (auto switch) | 🟡 | not tested |
-| Internal mic / headset mic | 🟡 | not tested |
+| Headphone jack (auto switch) | ✅ | output follows the plug |
+| Internal mic | ✅ | the driver sets the mic up only when recording starts; `mbp-audio-jackfix` (user service) reopens the input after a plug change during recording, otherwise it stays silent until the recording app is restarted |
+| Headset mic (EarPods) | ✅ | snd_hda_macbookpro patches 0002 (stream on the headset converter) + 0003 (Mic Jack report, +32 dB gain); plug/unplug switches input both ways |
+| Other people's AirPlay receivers listed as outputs | ➖ | Fedora's PipeWire default (`raop-discover`), harmless. To hide them: `~/.config/pipewire/pipewire.conf.d/10-no-airplay.conf` with `context.properties = { module.raop = false }` |
 | HDMI/DP audio via the Radeon | 🟡 | device present, not tested |
 | FaceTime camera | 🟡 | streams H.264 1280x720 (`uvcvideo` from t1bridge). H.264-only: apps (browser, Snapshot) not tested |
 | Wi-Fi 2.4 + 5 GHz (BCM43602) | ✅ | board NVRAM + `brcmfmac feature_disable=0x82000` |
 | Wi-Fi after S3 | ✅ | |
 | eduroam / WPA2-Enterprise | ✅ | `mbp-wifi-akmfix.service` drops the SHA256 AKMs the firmware cannot do (README: Wi-Fi: eduroam) |
-| Bluetooth | 🟡 | adapter up, scanning works; pairing + audio not tested. No `BCM.hcd` patch file, runs at default UART speed |
+| Bluetooth | 🟡 | adapter up, scanning works; pairing + audio not fully tested (no Bluetooth headphones yet). No `BCM.hcd` patch file, runs at default UART speed |
 
 ## Known problems / TODO
 

@@ -5,6 +5,8 @@
 //   [Esc] [×][☀][━━━━━━━━━━━━●━━━━━━━━━━━━━━━━][☀]                slider
 //
 // Esc and the Fn row belong to the renderer; everything right of Esc is ours.
+// With show-escape off (preferences) the scene says escape:false and the
+// whole bar is ours; Fn still shows the renderer's Esc + F1-F12 row.
 // Tap ☀ or 🔊 to open its slider; press and slide on it to adjust directly
 // (the slider shows while the finger is down and closes after release).
 //
@@ -15,7 +17,10 @@
 // below mirror local_strip.rs in t1bridge, keep the two in step.
 
 import GLib from 'gi://GLib';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {FingerprintRecovery} from './fingerprint.js';
+import {Presence} from './presence.js';
 import {SceneLink} from './link.js';
 import {Tiles} from './tiles.js';
 import {MediaControls, SystemControls} from './system.js';
@@ -41,7 +46,11 @@ const EXPANDED_TIMEOUT_MS = 30000;
 const RENDER_COALESCE_MS = 16;
 
 export class Controller {
-    constructor() {
+    constructor(settings) {
+        // An extension.js cached from before settings existed passes none.
+        this._settings = settings ?? Extension.lookupByUUID('t1-touchbar@t1linux')
+            .getSettings('org.gnome.shell.extensions.t1-touchbar');
+        this._settingsId = 0;
         this._hello = null;
         this._mode = 'collapsed';
         this._previousMode = 'collapsed';
@@ -58,19 +67,30 @@ export class Controller {
         this._tiles = new Tiles(this._link);
         this._system = new SystemControls(() => this._queueRender());
         this._media = new MediaControls();
+        this._presence = new Presence(() => this._sendPresence());
+        this._fingerprint = new FingerprintRecovery();
     }
 
     enable() {
+        this._settingsId = this._settings.connect('changed::show-escape', () => this._render());
+        this._fingerprint.start();
+        this._presence.start();
         this._link.start();
     }
 
     disable() {
+        if (this._settingsId) {
+            this._settings.disconnect(this._settingsId);
+            this._settingsId = 0;
+        }
         this._clearTimeout();
         if (this._renderId) {
             GLib.source_remove(this._renderId);
             this._renderId = 0;
         }
         this._system.destroy();
+        this._presence.stop();
+        this._fingerprint.stop();
         this._link.stop();
     }
 
@@ -79,7 +99,13 @@ export class Controller {
             return;
         this._hello = hello;
         this._tiles.reset();
+        this._sendPresence();
         this._render();
+    }
+
+    _sendPresence() {
+        if (this._hello)
+            this._link.send(this._presence.message());
     }
 
     // ---- modes
@@ -205,6 +231,15 @@ export class Controller {
 
     // ---- layout
 
+    _showEscape() {
+        return this._settings.get_boolean('show-escape');
+    }
+
+    // Left edge of the area the scene may use.
+    _left() {
+        return this._showEscape() ? this._hello.left : 0;
+    }
+
     _queueRender() {
         if (this._renderId || !this._hello)
             return;
@@ -244,7 +279,7 @@ export class Controller {
 
     _sliderPlateX(target) {
         const close = this._anchorCenter(`strip-${target}`);
-        return Math.max(this._hello.left + EDGE_GAP, close - SLIDER_CLOSE_OFFSET - SLIDER_PLATE);
+        return Math.max(this._left() + EDGE_GAP, close - SLIDER_CLOSE_OFFSET - SLIDER_PLATE);
     }
 
     _sliderBounds(target = this._sliderTarget() ?? 'brightness') {
@@ -265,7 +300,7 @@ export class Controller {
             items = this._slider(this._sliderTarget());
         else
             items = this._collapsed();
-        this._link.send({type: 'scene', items});
+        this._link.send({type: 'scene', items, ...this._showEscape() ? {} : {escape: false}});
     }
 
     _collapsed() {
@@ -280,7 +315,8 @@ export class Controller {
     }
 
     _expanded() {
-        const {left, width} = this._hello;
+        const {width} = this._hello;
+        const left = this._left();
         const s = this._system;
         const groups = [
             s.hasBrightness ? [

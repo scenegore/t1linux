@@ -1,0 +1,72 @@
+Headset (EarPods) microphone, part 2: report the Mic Jack and raise the headset mic gain.
+- The headset mike pin (0x3c) has no presence detect, so "Mic Jack" was always off and
+  PipeWire/GNOME never switched to the headset mic. Its pin sense is now answered from the
+  CS42L83 headset type detection (jack_present && have_mike) and marked dirty with the
+  headphone jack, so plug/unplug is reported.
+- The CS42L83 has no analog mic preamp; at 0 dB speech records around -65 dBFS. Headset
+  capture now starts with ADC volume +12 dB and the +20 dB digital boost (module options
+  headset_mic_volume=-97..12, headset_mic_boost=0/1). Apply after 0002.
+
+--- a/patch_cirrus/cirrus_apple.h
++++ b/patch_cirrus/cirrus_apple.h
+@@ -1985,6 +1985,11 @@
+                 //snd_hda_jack_report_sync(codec);
+         }
+ 
++        // t1linux: re-read the headset mike pin too (its sense is emulated in exec_verb)
++        event = snd_hda_jack_tbl_get_mst(codec, CS8409_CS42L83_HP_MIC_PIN_NID, 0);
++        if (event)
++                event->jack_dirty = 1;
++
+         // note that the Dell fixups do calls to snd_hda_jack_unsol_event for each jack nid
+         // so we have multiple calls to snd_hda_jack_report_sync
+         // so far looks as though this is OK as eventually snd_hda_jack_report_sync calls snd_kctl_jack_report
+@@ -3141,6 +3146,14 @@
+         unsigned int nid = ((cmd >> 20) & 0x07f);
+         unsigned int verb = ((cmd >> 8) & 0x0fff);
+ 
++        // t1linux: the headset mike pin has no presence detect of its own. Report it
++        // from the CS42L83 headset type detection, so "Mic Jack" (and PipeWire/GNOME)
++        // follows a headset with a mike being plugged in or out.
++        if (nid == CS8409_CS42L83_HP_MIC_PIN_NID && verb == AC_VERB_GET_PIN_SENSE) {
++                *res = (spec->jack_present && spec->have_mike) ? AC_PINSENSE_PRESENCE : 0;
++                return 0;
++        }
++
+         // we have confirmed this is being called
+         //myprintk("snd_hda_intel: cs 8409 exec verb 0x%04x 0x%x\n", nid, verb);
+ 
+--- a/patch_cirrus/patch_cirrus_real84_i2c.h
++++ b/patch_cirrus/patch_cirrus_real84_i2c.h
+@@ -1945,6 +1945,16 @@
+ }
+ 
+ 
++// t1linux: the CS42L83 has no analog mic preamp (macOS adds the rest in its DSP), and at
++// 0 dB a headset mike records speech around -65 dBFS. Default to the chip maximum:
++// ADC volume +12 dB plus the +20 dB digital boost. Applied when headset capture starts.
++static int headset_mic_volume = 12;
++module_param(headset_mic_volume, int, 0644);
++MODULE_PARM_DESC(headset_mic_volume, "Headset mic ADC volume in dB, -97..12 (default 12)");
++static bool headset_mic_boost = true;
++module_param(headset_mic_boost, bool, 0644);
++MODULE_PARM_DESC(headset_mic_boost, "Headset mic +20 dB digital boost (default on)");
++
+ static void cs42l83_headset_mike_adc_unmutevol(struct hda_codec *codec, int unmute)
+ {
+ 
+@@ -1952,8 +1962,12 @@
+ 
+ 	// in AppleHDATDM_CS42L83::enableExtMicrophone
+ 
+-	if (unmute)
+-		cs_8409_vendor_i2cWrite(codec, 0x90, 0x1d03, 0x0000, 1); // snd_hda
++	if (unmute) {
++		// t1linux: ADC_CTL (bit 0 = digital boost), then ADC_VOLUME (signed dB)
++		cs_8409_vendor_i2cWrite(codec, 0x90, 0x1d01, headset_mic_boost ? 0x01 : 0x00, 1);
++		cs_8409_vendor_i2cWrite(codec, 0x90, 0x1d03,
++					(unsigned int)(clamp(headset_mic_volume, -97, 12) & 0xff), 1);
++	}
+ 	else
+ 		cs_8409_vendor_i2cWrite(codec, 0x90, 0x1d03, 0x0080, 1); // snd_hda
+ }

@@ -38,7 +38,8 @@ These are the things it can't check. Note the date and the result next to each o
 - [ ] Speakers (also after sleep)
 - [ ] Headphones in: output switches; out: switches back
 - [ ] Internal mic records (GNOME Settings → Sound input level)
-- [ ] Headset mic
+- [ ] Touch Bar settings: hide Esc (strip uses the whole bar, Fn still shows Esc), ` key or Caps Lock types Escape, ` ~ next to Left Shift
+- [ ] Headset mic: with Sound settings open, plug in EarPods; after ~4 s the input level follows the headset mic, and after unplugging it follows the internal mic again
 - [ ] Camera in a browser (e.g. a video call test page) and in GNOME Snapshot
 - [ ] Bluetooth: pair a phone/mouse; Bluetooth headphones play audio
 - [ ] HDMI/DP audio on an external monitor

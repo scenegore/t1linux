@@ -1,0 +1,12 @@
+[Unit]
+Description=MBP13,x: reopen the microphone after a headset jack change during recording
+Documentation=https://github.com/scenegore/t1linux
+After=wireplumber.service
+
+[Service]
+ExecStart=/usr/local/sbin/mbp-audio-jackfix
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,99 @@
+#!/bin/bash
+# MBP13,x Cirrus CS8409/CS42L83 (snd_hda_macbookpro): reopen the microphone
+# after a headset is plugged in or out while something is recording.
+#
+# The driver only configures the headset mic or the internal mic when a
+# capture stream starts ("PLUGIN WHILE CAPTURING UNIMPLEMENTED"). A jack
+# change during a recording (a call, the Sound settings level meter) leaves
+# the old input wired up: the headset mic never works and, after unplugging,
+# the internal mic delivers nothing until every recorder is closed.
+#
+# This user service watches the card's jack controls. After a change, once
+# headset detection has settled, and only if capture is running, it switches
+# the PipeWire card to its output-only profile and back: the speaker/headphone
+# output node is kept (playback continues), the input node is recreated, and
+# the new capture stream gets the driver's full setup for the current jack.
+set -u
+
+SETTLE_S=3    # plug -> headset/mic type detection takes ~2 s
+
+log() { echo "mbp-audio-jackfix: $*"; }
+
+# ALSA card number of the CS8409 codec, found by codec name.
+find_card() {
+    local codec
+    for codec in /proc/asound/card*/codec#*; do
+        if grep -q "CS8409" "$codec" 2>/dev/null; then
+            codec=${codec#/proc/asound/card}
+            echo "${codec%%/*}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# PipeWire device id for ALSA card $1 (device.name alsa_card.pci-<address>).
+pw_device() {
+    local address name
+    address=$(basename "$(readlink -f "/sys/class/sound/card$1/device")") || return 1
+    name="alsa_card.pci-${address//:/_}"
+    pw-cli ls Device 2>/dev/null | awk -v want="device.name = \"$name\"" '
+        /^[[:space:]]*id [0-9]+,/ { id = $2; sub(",", "", id) }
+        index($0, want) { print id; exit }'
+}
+
+# "index name" pairs of a Profile or EnumProfile parameter.
+profiles() {
+    pw-cli enum-params "$1" "$2" 2>/dev/null | awk '
+        /Profile:index / { getline; index_ = $2 }
+        /Profile:name / { getline; sub(/^[^"]*"/, ""); sub(/".*$/, ""); print index_, $0 }'
+}
+
+capturing() {
+    grep -qs "RUNNING" /proc/asound/card"$1"/pcm*c/sub*/status
+}
+
+reopen_capture() {
+    local card=$1 device current current_name output_only
+    device=$(pw_device "$card") || true
+    [ -n "$device" ] || { log "no PipeWire device for card $card"; return; }
+    read -r current current_name < <(profiles "$device" Profile)
+    case "$current_name" in
+        output:*+input:*) ;;
+        *) log "profile '$current_name' has no separate input, leaving it"; return ;;
+    esac
+    output_only=$(profiles "$device" EnumProfile |
+        awk -v want="${current_name%%+input:*}" '$2 == want { print $1; exit }')
+    [ -n "$output_only" ] || { log "no output-only profile for '$current_name'"; return; }
+    log "jack changed while recording: reopening the microphone"
+    wpctl set-profile "$device" "$output_only" &&
+        sleep 1 &&
+        wpctl set-profile "$device" "$current"
+}
+
+card=$(find_card) || { log "no CS8409 codec, nothing to do"; exit 0; }
+
+# alsactl monitor prints one line per control event, e.g.
+#   node hw:0, #9 (3,0,0,Headphone Jack,0) VALUE
+watch_jacks() {
+    alsactl monitor "hw:$card" | while read -r line; do
+        case "$line" in
+            *"Headphone Jack"*|*"Mic Jack"*) ;;
+            *) continue ;;
+        esac
+        # Let detection finish and swallow the burst of related events.
+        while read -r -t "$SETTLE_S" _; do :; done
+        if capturing "$card"; then
+            reopen_capture "$card"
+        fi
+    done
+}
+
+# At login the card can still be inaccessible to the user (seat ACLs not yet
+# applied): alsactl monitor then exits at once. Keep retrying.
+while :; do
+    log "watching card $card"
+    watch_jacks
+    log "alsactl monitor exited, retrying in 5 s"
+    sleep 5
+done
