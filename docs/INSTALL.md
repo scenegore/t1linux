@@ -40,6 +40,10 @@ mbp_baco.px=1` to the kernel command line, enables the sleep units and rebuilds 
 `files/modprobe.d/brcmfmac-mbp.conf` (`feature_disable=0x82000`) is installed by `install.sh`.
 <!-- TODO: link the NVRAM source and check its license before shipping it -->
 
+For eduroam and other WPA2-Enterprise networks, `install.sh` enables `mbp-wifi-akmfix.service`
+(needs `python3-gobject`, installed by default on Fedora Workstation). See the README section
+"Wi-Fi: eduroam and WPA2-Enterprise", including how to turn on certificate checking.
+
 ## 4. Audio (CS8409)
 
 Install [snd_hda_macbookpro](https://github.com/davidjo/snd_hda_macbookpro) with DKMS, after

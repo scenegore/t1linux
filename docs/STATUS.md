@@ -69,6 +69,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | FaceTime camera | 🟡 | streams H.264 1280x720 (`uvcvideo` from t1bridge). H.264-only: apps (browser, Snapshot) not tested |
 | Wi-Fi 2.4 + 5 GHz (BCM43602) | ✅ | board NVRAM + `brcmfmac feature_disable=0x82000` |
 | Wi-Fi after S3 | ✅ | |
+| eduroam / WPA2-Enterprise | ✅ | `mbp-wifi-akmfix.service` drops the SHA256 AKMs the firmware cannot do (README: Wi-Fi: eduroam) |
 | Bluetooth | 🟡 | adapter up, scanning works; pairing + audio not tested. No `BCM.hcd` patch file, runs at default UART speed |
 
 ## Known problems / TODO
