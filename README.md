@@ -83,6 +83,17 @@ Log out and back in for host apps to pick it up. Measured with Calculator: 6 s o
 time per start before, 0 after. Apps you start on the Radeon on purpose (`DRI_PRIME=1`) are
 unaffected. Undo: delete the file and run `flatpak override --user --unset-env=GSK_RENDERER`.
 
+**Known exception: Discord.** The Discord app (tested: the Flathub build) opens the Radeon
+itself at every start, so it wakes for about 12-15 s and the draw peaks around 17 W. This
+comes from a GPU check built into Discord. None of these change it: Wayland mode
+(`--ozone-platform=wayland`), turning off hardware acceleration (`--disable-gpu`),
+or limiting Vulkan to Intel. Each start costs about 0.03 Wh, so it is not worth working
+around. Discord in a browser tab (tested with Zen, a Firefox-based browser) does not wake
+the Radeon.
+
+Short spikes of 15-20 W right after login are normal too: GNOME starts up and the
+auto-brightness begins high. It settles to idle (about 8 W) within half a minute.
+
 ## Wi-Fi: eduroam and WPA2-Enterprise
 
 Out of the box the BCM43602 cannot join many WPA2-Enterprise networks, eduroam included.
