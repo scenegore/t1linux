@@ -323,5 +323,6 @@ static int __init m_init(void)
 static void __exit m_exit(void) {}
 module_init(m_init);
 module_exit(m_exit);
+MODULE_DESCRIPTION("MacBookPro13,x: Alpine Ridge IECS mailbox access over the Thunderbolt control channel");
 MODULE_LICENSE("GPL");
 MODULE_SOFTDEP("pre: thunderbolt");

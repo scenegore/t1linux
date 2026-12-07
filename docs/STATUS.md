@@ -77,10 +77,8 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 
 ## Known problems / TODO
 
-1. **Kernel updates.** Out-of-tree modules are built for one kernel. All five build for
-   7.3.6 but are untested there; the installed 7.3.6 entry also lacks the cmdline
-   (`intel_iommu=on,igfx_off mbp_baco.*`) and the initramfs bits. Needs a kernel-install
-   plugin that rebuilds the modules and keeps the cmdline.
+1. **Kernel 7.3.** All modules are DKMS packages now and build automatically for 7.3.7 (F44)
+   and 7.3.8 (F45); not yet booted on 7.3.
 2. **Pre-sleep takes ~15 s** (USB-C power-down per side: port disable, subtree removal, GO2SX,
    root-port runtime suspend). Opening the lid in that window now cancels the suspend (mbp-lid-guard),
    but you still wait for the hooks to finish plus their wake path (~25 s).

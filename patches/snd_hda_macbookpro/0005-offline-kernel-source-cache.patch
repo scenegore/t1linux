@@ -1,0 +1,25 @@
+--- a/install.cirrus.driver.sh
++++ b/install.cirrus.driver.sh
+@@ -187,8 +187,20 @@
+ 
+ 	set +e
+ 
+-	# attempt to download linux-x.x.x.tar.xz kernel
+-	wget -c https://cdn.kernel.org/pub/linux/kernel/v$major_version.x/linux-$kernel_version.tar.xz -P $build_dir
++	# t1linux: a kernel source tarball in the cache is used without network
++	# (DKMS builds during an offline system upgrade); fresh downloads are
++	# kept there for the next build.
++	cache_dir=/var/cache/snd_hda_macbookpro
++	if [ -f $cache_dir/linux-$kernel_version.tar.xz ]; then
++		mkdir -p $build_dir
++		cp $cache_dir/linux-$kernel_version.tar.xz $build_dir/
++	else
++		# attempt to download linux-x.x.x.tar.xz kernel
++		wget -c https://cdn.kernel.org/pub/linux/kernel/v$major_version.x/linux-$kernel_version.tar.xz -P $build_dir
++		wget_rc=$?
++		[[ $wget_rc -eq 0 ]] && mkdir -p $cache_dir 2>/dev/null && cp $build_dir/linux-$kernel_version.tar.xz $cache_dir/ 2>/dev/null
++		[[ $wget_rc -eq 0 ]]
++	fi
+ 
+ 	if [[ $? -ne 0 ]]; then
+ 		echo "Failed to download linux-$kernel_version.tar.xz"
