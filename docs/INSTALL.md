@@ -120,6 +120,15 @@ Reboot, then `sudo tools/mbp-check --power`, then work through [TESTING.md](TEST
 
 ## After a kernel update
 
-Nothing to do by hand: DKMS builds `mbp-modules`, `snd_hda_macbookpro` and `t1bridge-dkms` for
-the new kernel before its initramfs is made, and the kernel command line comes from
-`GRUB_CMDLINE_LINUX`. Check with `dkms status` and `grubby --info=DEFAULT` before rebooting.
+Nothing to do by hand: DKMS builds `mbp-modules`, `snd_hda_macbookpro`, `t1bridge-dkms` and
+`v4l2loopback` for the new kernel before its initramfs is made, and the kernel command line comes
+from `GRUB_CMDLINE_LINUX`. Check with `dkms status` and `grubby --info=DEFAULT` before rebooting.
+Do not version-lock the kernel: updates are safe to take.
+
+- The `snd_hda_macbookpro` build downloads the kernel source (~160 MB, once per kernel, kept in
+  `/var/cache/snd_hda_macbookpro`), so a normal `dnf upgrade` needs network. Old tarballs are not
+  removed automatically; delete the ones for kernels you no longer have.
+- Fedora keeps three kernels: installing a fourth removes the oldest.
+- When a kernel is removed, DKMS puts back the stock drivers it replaced into that kernel's
+  `/lib/modules/<version>` directory after the kernel itself is gone. The leftover directory is
+  harmless and can be deleted (`rpm -qf` shows it belongs to no package).
