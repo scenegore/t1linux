@@ -58,7 +58,6 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 **Not working / not done**
 
 - Hibernate
-- Kernel 7.3 (Fedora 45): modules build automatically through DKMS; Radeon wake-up fix for 7.x being tested
 - Bluetooth firmware patch file missing (runs at default speed)
 - Going to sleep takes ~15 s (Thunderbolt power-down)
 - Only tested on MacBookPro13,3; PCI addresses are hardcoded for it
