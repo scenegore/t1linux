@@ -852,7 +852,7 @@
 +    }
 +}
 --- a/crates/t1-touchbar/src/builtin_renderer.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-07 20:13:43.787269458 +0100
++++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-07 21:05:26.007528796 +0100
 @@ -4,6 +4,7 @@
  use std::fmt;
  use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -917,7 +917,7 @@
          ) {
              eprintln!("t1-touchbar: {error}; reconnecting");
          }
-@@ -90,7 +107,83 @@
+@@ -90,7 +107,88 @@
      delay.saturating_mul(2).min(MAX_RECONNECT_DELAY)
  }
  
@@ -934,6 +934,8 @@
 +    /// changed since [`Self::take_presence`].
 +    presence: Option<Presence>,
 +    presence_changed: bool,
++    /// Downstream: shares the client's theme with the login screen.
++    login_theme: Option<crate::login_theme::Saver>,
 +}
 +
 +impl SceneLink {
@@ -959,6 +961,9 @@
 +                    self.set_presence(Some(presence));
 +                }
 +                LinkUpdate::Scene(id, scene) if self.current == Some(id) => {
++                    self.login_theme
++                        .get_or_insert_with(crate::login_theme::Saver::new)
++                        .remember(&scene.theme);
 +                    self.scene = Some(scene);
 +                    changed = true;
 +                }
@@ -1002,7 +1007,7 @@
      let NegotiatedConnection {
          mut connection,
          request_ids,
-@@ -105,10 +198,29 @@
+@@ -105,10 +203,29 @@
          stock_capabilities(features, ack.minor),
      )?;
      session.register(&connection)?;
@@ -1032,7 +1037,7 @@
          session.advance(clock.elapsed(), &connection, provider)?;
          if let Some(state) = provider.and_then(DesktopProvider::take_latest) {
              session.set_desktop_state(state)?;
-@@ -123,9 +235,10 @@
+@@ -123,9 +240,10 @@
              session.submit_if_ready(&connection)?;
          }
          if let Some(envelope) = connection.try_receive_service(Some(dimensions))? {
@@ -1044,7 +1049,7 @@
          }
      }
  }
-@@ -190,6 +303,15 @@
+@@ -190,6 +308,15 @@
          }
      }
  
@@ -1060,7 +1065,7 @@
      fn try_receive_service(
          &mut self,
          dimensions: Option<DisplayDimensions>,
-@@ -337,7 +459,13 @@
+@@ -337,7 +464,13 @@
      hardware_capabilities: StockCapabilities,
      desktop_state: DesktopState,
      pending_desktop_state: Option<DesktopState>,
@@ -1074,7 +1079,7 @@
      levels: StockLevels,
      touch_id: TouchIdOverlay,
      overlay_state: Option<OverlayState>,
-@@ -346,6 +474,11 @@
+@@ -346,6 +479,11 @@
      overlay_start_opacity: u8,
      overlay_target_opacity: u8,
      overlay_last_update: Duration,
@@ -1086,7 +1091,7 @@
      enrollment_progress: Option<u8>,
      enrollment_progress_start: u16,
      enrollment_progress_visual: u16,
-@@ -360,6 +493,13 @@
+@@ -360,6 +498,13 @@
      next_frame_id: u64,
      request_ids: RequestIds,
      pending: BTreeMap<u32, PendingRequest>,
@@ -1100,7 +1105,7 @@
  }
  
  impl RendererSession {
-@@ -380,6 +520,12 @@
+@@ -380,6 +525,12 @@
          let stock = StockBar::new(dimensions.width(), dimensions.height(), capabilities)
              .map_err(|_| BuiltinRendererError::Negotiation)?;
          let input = InputInterpreter::new(dimensions, stock)?;
@@ -1113,7 +1118,7 @@
          Ok(Self {
              dimensions,
              stride,
-@@ -388,7 +534,11 @@
+@@ -388,7 +539,11 @@
              hardware_capabilities: capabilities,
              desktop_state: DesktopState::default(),
              pending_desktop_state: None,
@@ -1125,7 +1130,7 @@
              levels: StockLevels::default(),
              touch_id,
              overlay_state: None,
-@@ -397,6 +547,9 @@
+@@ -397,6 +552,9 @@
              overlay_start_opacity: 0,
              overlay_target_opacity: 0,
              overlay_last_update: Duration::ZERO,
@@ -1135,7 +1140,7 @@
              enrollment_progress: None,
              enrollment_progress_start: 0,
              enrollment_progress_visual: 0,
-@@ -411,9 +564,148 @@
+@@ -411,9 +569,148 @@
              next_frame_id: FIRST_FRAME_ID,
              request_ids,
              pending: BTreeMap::new(),
@@ -1284,7 +1289,7 @@
      fn register(&mut self, connection: &HardwareConnection) -> Result<(), BuiltinRendererError> {
          let request_id = self.allocate_request(PendingRequest::Register)?;
          let message = Envelope {
-@@ -572,6 +864,15 @@
+@@ -572,6 +869,15 @@
          &mut self,
          mut frame: WireInputFrame,
      ) -> Result<InputOutcome, BuiltinRendererError> {
@@ -1300,7 +1305,7 @@
          if self.display_off || self.input.wait_for_touch_release {
              self.input.wait_for_touch_release = frame.contacts.iter().any(|contact| contact.tip);
              frame.contacts.clear();
-@@ -688,6 +989,7 @@
+@@ -688,6 +994,7 @@
                  dispatch_desktop(provider, DesktopAction::MediaNext);
                  Ok(())
              }
@@ -1308,7 +1313,7 @@
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -741,10 +1043,11 @@
+@@ -741,10 +1048,11 @@
      }
  
      fn render(&mut self) -> Result<(), BuiltinRendererError> {
@@ -1321,7 +1326,7 @@
          let mut frame = Xrgb8888Frame::new(
              self.dimensions.width(),
              self.dimensions.height(),
-@@ -753,11 +1056,47 @@
+@@ -753,11 +1061,39 @@
          )
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
@@ -1332,24 +1337,10 @@
 +            (Some(scene), false) => {
 +                if scene.escape {
 +                    self.stock
-+                        .render_escape_only(&mut frame, self.input.pressed())
++                        .render_escape_only(&mut frame, self.input.pressed(), &scene.theme)
 +                        .map_err(|_| BuiltinRendererError::Frame)?;
 +                } else {
-+                    frame.clear(crate::stock_slice::BACKGROUND);
-+                }
-+                if scene.theme.background != crate::stock_slice::BACKGROUND {
-+                    let left = if scene.escape { self.stock.escape_right() } else { 0 };
-+                    frame
-+                        .fill_rectangle(
-+                            crate::framebuffer::Rectangle {
-+                                x: left,
-+                                y: 0,
-+                                width: self.dimensions.width().saturating_sub(left),
-+                                height: self.dimensions.height(),
-+                            },
-+                            scene.theme.background,
-+                        )
-+                        .map_err(|_| BuiltinRendererError::Frame)?;
++                    frame.clear(scene.theme.background);
 +                }
 +                let finger = self.input.slider_finger();
 +                self.view.render(
@@ -1361,7 +1352,13 @@
 +            (scene, _) => self
 +                .stock
 +                .with_escape(scene.as_ref().is_none_or(|scene| scene.escape))
-+                .render_pressed(&mut frame, fn_visible, self.levels, self.input.pressed())
++                .render_themed(
++                    &mut frame,
++                    fn_visible,
++                    self.levels,
++                    self.input.pressed(),
++                    scene.as_ref().map(|scene| &scene.theme),
++                )
 +                .map_err(|_| BuiltinRendererError::Frame)?,
 +        }
          if self.overlay_opacity > 0 {
@@ -1373,7 +1370,7 @@
              if left < self.dimensions.width() {
                  frame
                      .blend_rectangle(
-@@ -778,14 +1117,60 @@
+@@ -778,14 +1114,60 @@
              }
          }
          self.touch_id
@@ -1436,7 +1433,7 @@
      }
  
      fn set_overlay(&mut self, state: Option<OverlayState>, progress: Option<u8>) {
-@@ -814,6 +1199,12 @@
+@@ -814,6 +1196,12 @@
              match state {
                  Some(state) => {
                      self.input.cancel_repeat();
@@ -1449,7 +1446,7 @@
                      self.overlay_visual_state = Some(state);
                      self.overlay_target_opacity = u8::MAX;
                  }
-@@ -830,17 +1221,60 @@
+@@ -830,17 +1218,60 @@
          provider: Option<&DesktopProvider>,
      ) -> Result<(), BuiltinRendererError> {
          self.now = now;
@@ -1512,7 +1509,7 @@
      fn advance_overlay_fade(&mut self, now: Duration) {
          if self.overlay_opacity == self.overlay_target_opacity {
              return;
-@@ -889,6 +1323,38 @@
+@@ -889,6 +1320,38 @@
      }
  
      fn set_desktop_state(&mut self, state: DesktopState) -> Result<(), BuiltinRendererError> {
@@ -1551,7 +1548,7 @@
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -902,6 +1368,10 @@
+@@ -902,6 +1365,10 @@
              if self.levels.volume != state.volume || self.levels.muted != state.muted {
                  self.levels.volume = state.volume;
                  self.levels.muted = state.muted;
@@ -1562,7 +1559,7 @@
                  self.dirty = true;
              }
              return Ok(());
-@@ -935,6 +1405,11 @@
+@@ -935,6 +1402,11 @@
          self.input.set_stock(stock);
          self.levels.volume = state.volume;
          self.levels.muted = state.muted;
@@ -1574,7 +1571,7 @@
          self.desktop_state = state;
          self.pending_desktop_state = None;
          self.dirty = true;
-@@ -1018,6 +1493,19 @@
+@@ -1018,6 +1490,19 @@
      pressed: Option<StockAction>,
      repeat: Option<RepeatState>,
      suppress_tap: Option<StockAction>,
@@ -1594,7 +1591,7 @@
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -1042,9 +1530,149 @@
+@@ -1042,9 +1527,149 @@
              pressed: None,
              repeat: None,
              suppress_tap: None,
@@ -1744,7 +1741,7 @@
      const fn fn_pressed(&self) -> bool {
          self.fn_pressed
      }
-@@ -1053,6 +1681,16 @@
+@@ -1053,6 +1678,16 @@
          self.pressed
      }
  
@@ -1761,7 +1758,7 @@
      fn is_idle(&self) -> bool {
          !self.wait_for_touch_release && self.gestures.is_idle()
      }
-@@ -1096,7 +1734,7 @@
+@@ -1096,7 +1731,7 @@
                      .touch_id
                      .covers_contact(**contact, overlay_state, self.fn_pressed)
              })
@@ -1770,7 +1767,7 @@
          redraw |= self.pressed != pressed;
          if self.pressed != pressed {
              if pressed.is_none()
-@@ -1106,7 +1744,7 @@
+@@ -1106,7 +1741,7 @@
                  self.suppress_tap = Some(repeat.action);
              }
              self.repeat = pressed
@@ -1779,7 +1776,7 @@
                  .map(|action| RepeatState {
                      action,
                      next_at: now.saturating_add(HOLD_REPEAT_DELAY),
-@@ -1128,6 +1766,9 @@
+@@ -1128,6 +1763,9 @@
                  self.repeat = None;
                  self.suppress_tap = None;
              }
@@ -1789,7 +1786,7 @@
              let cancels =
                  self.touch_id
                      .cancellation_for_gesture(gesture, overlay_state, self.fn_pressed);
-@@ -1150,7 +1791,14 @@
+@@ -1150,7 +1788,14 @@
              {
                  continue;
              }
@@ -1805,7 +1802,7 @@
                  continue;
              };
              if self.suppress_tap == Some(action) {
-@@ -1184,6 +1832,7 @@
+@@ -1184,6 +1829,7 @@
      }
  
      fn cancel_touches(&mut self) {
@@ -1813,7 +1810,7 @@
          self.wait_for_touch_release |= !self.gestures.is_idle();
          self.gestures.cancel_all();
          self.pressed = None;
-@@ -1224,13 +1873,19 @@
+@@ -1224,13 +1870,19 @@
          StockAction::Function(FunctionKey::F10) => KeyCode::F10,
          StockAction::Function(FunctionKey::F11) => KeyCode::F11,
          StockAction::Function(FunctionKey::F12) => KeyCode::F12,
@@ -1839,7 +1836,7 @@
      })
  }
  
-@@ -1240,6 +1895,8 @@
+@@ -1240,6 +1892,8 @@
      use std::os::unix::net::UnixStream;
  
      mod display_power;
@@ -1848,7 +1845,7 @@
  
      fn dimensions() -> DisplayDimensions {
          DisplayDimensions::new(130, 20).expect("valid synthetic dimensions")
-@@ -1411,6 +2068,7 @@
+@@ -1411,6 +2065,7 @@
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -1856,7 +1853,7 @@
          };
          session
              .set_desktop_state(state)
-@@ -1454,6 +2112,7 @@
+@@ -1454,6 +2109,7 @@
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -1864,7 +1861,7 @@
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2143,7 @@
+@@ -1484,6 +2140,7 @@
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -3046,8 +3043,8 @@
 +    }
 +}
 --- a/crates/t1-touchbar/src/lib.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/lib.rs	2026-12-07 19:28:42.587170723 +0100
-@@ -1,14 +1,22 @@
++++ b/crates/t1-touchbar/src/lib.rs	2026-12-07 20:57:42.743691036 +0100
+@@ -1,14 +1,23 @@
  //! Unprivileged Touch Bar rendering and optional desktop integration.
  
  pub mod builtin_renderer;
@@ -3058,6 +3055,7 @@
 +mod glyphs;
 +pub mod idle_dim;
 +mod local_strip;
++mod login_theme;
  mod overlay_labels;
 +mod paint;
  pub mod overlay_state;
@@ -3071,8 +3069,8 @@
 +pub mod theme;
  pub mod touch_id_overlay;
 --- a/crates/t1-touchbar/src/local_strip.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/local_strip.rs	2026-12-07 20:13:43.784312936 +0100
-@@ -0,0 +1,709 @@
++++ b/crates/t1-touchbar/src/local_strip.rs	2026-12-07 20:57:42.746650105 +0100
+@@ -0,0 +1,713 @@
 +//! Downstream: the built-in macOS-style Control Strip.
 +//!
 +//! Shown whenever no desktop client (the GNOME Shell extension) is connected:
@@ -3175,6 +3173,9 @@
 +    now: Duration,
 +    generation: u32,
 +    scene: Option<Arc<Scene>>,
++    /// Downstream: the desktop client's last theme, so the login screen
++    /// wears the user's colours.
++    theme: crate::theme::Theme,
 +}
 +
 +impl LocalStrip {
@@ -3201,6 +3202,7 @@
 +            now: Duration::ZERO,
 +            generation: FIRST_GENERATION,
 +            scene: None,
++            theme: crate::login_theme::load().unwrap_or_default(),
 +        };
 +        strip.rebuild();
 +        Some(strip)
@@ -3485,7 +3487,7 @@
 +            generation,
 +            items,
 +            escape: true,
-+            theme: crate::theme::Theme::default(),
++            theme: self.theme,
 +            wake: false,
 +        }));
 +    }
@@ -3782,6 +3784,177 @@
 +
 +
 +
+--- a/crates/t1-touchbar/src/login_theme.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/crates/t1-touchbar/src/login_theme.rs	2026-12-07 20:57:34.533692864 +0100
+@@ -0,0 +1,168 @@
++//! Downstream: the desktop client's theme, shared with the login screen.
++//!
++//! The login screen's renderer runs as the display manager's user, without a
++//! desktop client, and draws the built-in Control Strip. So that it wears the
++//! user's colours, the session renderer stores the theme of the client's
++//! scenes in a small shared file, and the built-in strip loads it. The
++//! directory is created by the installer (root:t1bridge, 2775); without it
++//! nothing is stored and the strip keeps the default look.
++
++use std::fs;
++use std::os::unix::fs::PermissionsExt;
++use std::path::{Path, PathBuf};
++
++use serde_json::{json, Map, Value};
++
++use crate::framebuffer::Rgb;
++use crate::theme::{Theme, WireTheme};
++
++const DIR: &str = "/var/lib/t1bridge-login";
++const FILE: &str = "theme.json";
++
++/// The stored theme; None when there is none or it does not parse.
++#[must_use]
++pub fn load() -> Option<Theme> {
++    if cfg!(test) {
++        return None;
++    }
++    load_from(Path::new(DIR))
++}
++
++fn load_from(dir: &Path) -> Option<Theme> {
++    let text = fs::read_to_string(dir.join(FILE)).ok()?;
++    serde_json::from_str::<WireTheme>(&text).ok()?.resolve()
++}
++
++/// Stores a theme only when it differs from the last one seen, so a scene
++/// stream costs no writes.
++pub struct Saver {
++    dir: PathBuf,
++    last: Option<Theme>,
++}
++
++impl Saver {
++    #[must_use]
++    pub fn new() -> Self {
++        Self::in_dir(PathBuf::from(DIR))
++    }
++
++    fn in_dir(dir: PathBuf) -> Self {
++        let last = load_from(&dir);
++        Self { dir, last }
++    }
++
++    pub fn remember(&mut self, theme: &Theme) {
++        if self.last == Some(*theme) {
++            return;
++        }
++        // Even a failed store counts as seen: a missing directory must not
++        // be retried on every scene.
++        self.last = Some(*theme);
++        let _ = store(&self.dir, theme);
++    }
++}
++
++impl Default for Saver {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++fn store(dir: &Path, theme: &Theme) -> std::io::Result<()> {
++    let temporary = dir.join(format!(".{FILE}.{}", std::process::id()));
++    fs::write(&temporary, to_wire(theme))?;
++    // The session renderer runs with umask 077; the login screen's user
++    // must be able to read the file.
++    let stored = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
++        .and_then(|()| fs::rename(&temporary, dir.join(FILE)));
++    if stored.is_err() {
++        let _ = fs::remove_file(&temporary);
++    }
++    stored
++}
++
++fn to_wire(theme: &Theme) -> String {
++    let hex = |rgb: Rgb| Value::from(format!("#{:02x}{:02x}{:02x}", rgb.red, rgb.green, rgb.blue));
++    let mut wire = Map::new();
++    for (name, rgb) in [
++        ("background", theme.background),
++        ("plate", theme.plate),
++        ("plate_pressed", theme.plate_pressed),
++        ("divider", theme.divider),
++        ("accent", theme.accent),
++        ("accent_pressed", theme.accent_pressed),
++        ("glyph", theme.glyph),
++        ("circle", theme.circle),
++        ("circle_pressed", theme.circle_pressed),
++        ("circle_glyph", theme.circle_glyph),
++        ("track", theme.track),
++        ("track_fill", theme.track_fill),
++        ("knob", theme.knob),
++    ] {
++        wire.insert(name.to_owned(), hex(rgb));
++    }
++    if let Some(outline) = theme.outline {
++        wire.insert("outline".to_owned(), hex(outline));
++    }
++    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
++    let radius = theme.radius.round().clamp(0.0, f32::from(crate::theme::MAX_RADIUS)) as u8;
++    wire.insert("radius".to_owned(), json!(radius));
++    format!("{}\n", Value::Object(wire))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn scratch(name: &str) -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("t1-login-theme-{name}-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&dir);
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn custom() -> Theme {
++        Theme {
++            plate: Rgb { red: 1, green: 2, blue: 3 },
++            outline: Some(Rgb { red: 200, green: 100, blue: 50 }),
++            radius: 4.0,
++            ..Theme::default()
++        }
++    }
++
++    #[test]
++    fn a_stored_theme_loads_back_readable_by_others() {
++        let dir = scratch("roundtrip");
++        let mut saver = Saver::in_dir(dir.clone());
++        saver.remember(&custom());
++        assert_eq!(load_from(&dir), Some(custom()));
++        let mode = fs::metadata(dir.join(FILE)).unwrap().permissions().mode();
++        assert_eq!(mode & 0o777, 0o644);
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary left");
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn an_unchanged_theme_is_not_rewritten() {
++        let dir = scratch("unchanged");
++        let mut saver = Saver::in_dir(dir.clone());
++        saver.remember(&custom());
++        fs::remove_file(dir.join(FILE)).unwrap();
++        saver.remember(&custom());
++        assert!(!dir.join(FILE).exists());
++        saver.remember(&Theme::default());
++        assert_eq!(load_from(&dir), Some(Theme::default()));
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn a_missing_directory_or_bad_file_means_no_theme() {
++        let dir = scratch("missing");
++        let gone = dir.join("absent");
++        Saver::in_dir(gone.clone()).remember(&custom());
++        assert_eq!(load_from(&gone), None);
++        fs::write(dir.join(FILE), "{\"plate\":\"nope\"}").unwrap();
++        assert_eq!(load_from(&dir), None);
++        fs::remove_dir_all(dir).unwrap();
++    }
++}
 --- a/crates/t1-touchbar/src/paint.rs	1970-01-01 01:00:00.000000000 +0100
 +++ b/crates/t1-touchbar/src/paint.rs	2026-12-07 13:16:36.979007091 +0100
 @@ -0,0 +1,620 @@
@@ -5903,8 +6076,17 @@
      pixels: F12_PIXELS,
  };
 --- a/crates/t1-touchbar/src/stock_slice.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-touchbar/src/stock_slice.rs	2026-12-07 19:23:54.446242606 +0100
-@@ -13,22 +13,31 @@
++++ b/crates/t1-touchbar/src/stock_slice.rs	2026-12-07 21:05:49.937256785 +0100
+@@ -3,6 +3,8 @@
+ use std::{error::Error, fmt};
+ 
+ use crate::framebuffer::{FramebufferError, Rectangle, Rgb, Xrgb8888Frame};
++use crate::paint::RectF;
++use crate::theme::Theme;
+ use crate::gesture::{DisplayContact, Gesture};
+ use crate::stock_art::{self, Symbol};
+ use crate::stock_labels::{self, AlphaMask};
+@@ -13,22 +15,31 @@
  const FUNCTION_SLOT_COUNT: u32 = 13;
  const PLATE_Y: u32 = 0;
  const PLATE_HEIGHT: u32 = 60;
@@ -5944,7 +6126,7 @@
  };
  const LABEL: Rgb = Rgb {
      red: 242,
-@@ -103,6 +112,8 @@
+@@ -103,6 +114,8 @@
      MediaPrevious,
      MediaPlayPause,
      MediaNext,
@@ -5953,7 +6135,7 @@
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -223,6 +234,9 @@
+@@ -223,6 +236,9 @@
      width: u32,
      height: u32,
      capabilities: StockCapabilities,
@@ -5963,7 +6145,7 @@
  }
  
  impl StockBar {
-@@ -241,6 +255,7 @@
+@@ -241,6 +257,7 @@
                  width,
                  height,
                  capabilities,
@@ -5971,7 +6153,7 @@
              })
          }
      }
-@@ -255,6 +270,12 @@
+@@ -255,6 +272,12 @@
          self.height
      }
  
@@ -5984,34 +6166,63 @@
      #[must_use]
      pub(crate) fn escape_right(self) -> u32 {
          let bounds = self.escape_bounds();
-@@ -296,6 +317,26 @@
-         }
-     }
- 
-+    /// Downstream: clears the frame and draws only Escape, for a desktop scene
-+    /// that owns the rest of the bar.
+@@ -285,17 +308,53 @@
+         levels: StockLevels,
+         pressed: Option<StockAction>,
+     ) -> Result<(), StockSliceError> {
++        self.render_themed(frame, fn_held, levels, pressed, None)
++    }
++
++    /// Downstream: as `render_pressed`, with Esc and the function row painted
++    /// in a desktop scene's theme when one is given.
 +    ///
 +    /// # Errors
 +    ///
 +    /// Rejects a changed frame geometry or an internally invalid draw.
-+    pub fn render_escape_only(
++    pub(crate) fn render_themed(
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        fn_held: bool,
++        levels: StockLevels,
++        pressed: Option<StockAction>,
++        theme: Option<&Theme>,
++    ) -> Result<(), StockSliceError> {
+         if frame.width() != self.width || frame.height() != self.height {
+             return Err(StockSliceError::FrameGeometryMismatch);
+         }
+-        frame.clear(BACKGROUND);
++        frame.clear(theme.map_or(BACKGROUND, |theme| theme.background));
+         if fn_held {
+-            self.render_function_row(frame, pressed)
++            self.render_function_row(frame, pressed, theme)
+         } else {
+             self.render_normal_row(frame, levels, pressed)
+         }
+     }
+ 
++    /// Downstream: clears the frame to the theme background and draws only
++    /// Escape in the theme, for a desktop scene that owns the rest of the bar.
++    ///
++    /// # Errors
++    ///
++    /// Rejects a changed frame geometry or an internally invalid draw.
++    pub(crate) fn render_escape_only(
 +        self,
 +        frame: &mut Xrgb8888Frame<'_>,
 +        pressed: Option<StockAction>,
++        theme: &Theme,
 +    ) -> Result<(), StockSliceError> {
 +        if frame.width() != self.width || frame.height() != self.height {
 +            return Err(StockSliceError::FrameGeometryMismatch);
 +        }
-+        frame.clear(BACKGROUND);
-+        self.draw_plate(frame, self.escape_bounds(), StockAction::Escape, pressed)?;
-+        stock_art::draw_label(frame, self.escape_bounds(), stock_labels::ESC, LABEL)?;
-+        Ok(())
++        frame.clear(theme.background);
++        self.draw_key(frame, self.escape_bounds(), StockAction::Escape, pressed, Some(theme))
 +    }
 +
      /// Maps a completed tap to one currently visible action.
      #[must_use]
      pub fn action_for_gesture(self, gesture: Gesture, fn_held: bool) -> Option<StockAction> {
-@@ -316,7 +357,8 @@
+@@ -316,7 +375,8 @@
          if fn_held {
              return self.function_hit_test(x, y);
          }
@@ -6021,7 +6232,11 @@
              return Some(StockAction::Escape);
          }
          self.normal_controls()
-@@ -352,7 +394,7 @@
+@@ -349,19 +409,45 @@
+         self,
+         frame: &mut Xrgb8888Frame<'_>,
+         pressed: Option<StockAction>,
++        theme: Option<&Theme>,
      ) -> Result<(), StockSliceError> {
          for slot in 0..FUNCTION_SLOT_COUNT {
              let bounds = self.function_slot(slot);
@@ -6030,7 +6245,43 @@
                  continue;
              }
              let action = function_action(slot).ok_or(StockSliceError::InvalidGeometry)?;
-@@ -386,14 +428,36 @@
+-            self.draw_plate(frame, bounds, action, pressed)?;
+-            stock_art::draw_label(frame, bounds, function_label(action)?, LABEL)?;
++            self.draw_key(frame, bounds, action, pressed, theme)?;
+         }
+         Ok(())
+     }
+ 
++    /// Downstream: one labelled key, stock-styled or in a scene's theme.
++    fn draw_key(
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        bounds: Rectangle,
++        action: StockAction,
++        pressed: Option<StockAction>,
++        theme: Option<&Theme>,
++    ) -> Result<(), StockSliceError> {
++        let label = function_label(action)?;
++        let Some(theme) = theme else {
++            self.draw_plate(frame, bounds, action, pressed)?;
++            stock_art::draw_label(frame, bounds, label, LABEL)?;
++            return Ok(());
++        };
++        let color = if pressed == Some(action) {
++            theme.plate_pressed
++        } else {
++            theme.plate
++        };
++        let rect = RectF::from_rectangle(bounds);
++        crate::strip_view::draw_plate(frame, theme, rect, false, false, color, 1.0);
++        stock_art::draw_label(frame, bounds, label, theme.glyph)?;
++        Ok(())
++    }
++
+     fn draw_plate(
+         self,
+         frame: &mut Xrgb8888Frame<'_>,
+@@ -386,14 +472,36 @@
          if x >= self.active_right() || y >= self.height {
              return None;
          }
@@ -6048,7 +6299,7 @@
 +        let last = FUNCTION_SLOT_COUNT - 1;
 +        (0..FUNCTION_SLOT_COUNT).find_map(|slot| {
 +            let bounds = self.function_slot(slot);
-+            let left = if slot == 0 {
++            let left = if slot == 0 || (slot == 1 && !self.escape) {
 +                0
 +            } else {
 +                bounds.x.saturating_sub(half_gap)
@@ -6075,7 +6326,7 @@
      }
  
      fn escape_bounds(self) -> Rectangle {
-@@ -402,14 +466,25 @@
+@@ -402,14 +510,31 @@
  
      fn function_slot(self, slot: u32) -> Rectangle {
          let active_right = self.active_right();
@@ -6090,7 +6341,13 @@
 +        } else {
 +            // F1..F12 share [FUNCTION_LEFT, FUNCTION_RIGHT], each followed by
 +            // a gap except the last.
-+            let start = self.scaled_x(FUNCTION_LEFT);
++            // Downstream: with Esc hidden the row is centred, with the same
++            // margin at both ends as the one right of F12.
++            let start = if self.escape {
++                self.scaled_x(FUNCTION_LEFT)
++            } else {
++                self.width.saturating_sub(self.scaled_x(FUNCTION_RIGHT))
++            };
 +            let end = self.scaled_x(FUNCTION_RIGHT).min(active_right).max(start + 1);
 +            let extent = end - start + gap;
 +            let keys = FUNCTION_SLOT_COUNT - 1;
@@ -6107,40 +6364,64 @@
              height: self.scaled_y(PLATE_HEIGHT).max(1),
          }
      }
-@@ -575,6 +650,32 @@
+@@ -575,6 +700,56 @@
      }
  
      #[test]
-+    fn fn_row_without_escape_leaves_the_escape_area_inert() {
++    fn fn_row_without_escape_is_centred_and_owns_the_left_edge() {
 +        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
 +            .unwrap()
 +            .with_escape(false);
-+        let esc = bar.function_slot(0);
-+        assert_eq!(
-+            bar.action_for_gesture(tap(f64::from(esc.x + esc.width / 2), 30.0), true),
-+            None
-+        );
 +        let f1 = bar.function_slot(1);
++        let f12 = bar.function_slot(12);
++        assert_eq!(f1.x, NATIVE_WIDTH - (f12.x + f12.width), "equal margins at both ends");
 +        assert_eq!(
-+            bar.action_for_gesture(tap(f64::from(f1.x + f1.width / 2), 30.0), true),
-+            Some(StockAction::Function(FunctionKey::F1))
++            bar.action_for_gesture(tap(0.0, 30.0), true),
++            Some(StockAction::Function(FunctionKey::F1)),
++            "the left margin belongs to F1"
 +        );
 +        let length = usize::try_from(NATIVE_WIDTH * NATIVE_HEIGHT * 4).unwrap();
 +        let mut bytes = vec![0xff_u8; length];
 +        let mut frame =
 +            Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut bytes).unwrap();
 +        bar.render(&mut frame, true, StockLevels::default()).unwrap();
-+        let inside_esc = usize::try_from((30 * NATIVE_WIDTH + esc.x + esc.width / 2) * 4).unwrap();
-+        assert_eq!(&bytes[inside_esc..inside_esc + 3], &[0, 0, 0], "Esc area stays background");
-+        let inside_f1 = usize::try_from((30 * NATIVE_WIDTH + f1.x + 4) * 4).unwrap();
++        let pixel = |x: u32| usize::try_from((30 * NATIVE_WIDTH + x) * 4).unwrap();
++        assert_eq!(&bytes[pixel(2)..pixel(2) + 3], &[0, 0, 0], "margin stays background");
++        let inside_f1 = pixel(f1.x + 4);
 +        assert_ne!(&bytes[inside_f1..inside_f1 + 3], &[0, 0, 0], "F1 plate is drawn");
++    }
++
++    #[test]
++    fn themed_escape_and_fn_row_use_the_scene_colours() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
++        let theme = Theme {
++            background: Rgb { red: 10, green: 20, blue: 30 },
++            plate: Rgb { red: 200, green: 0, blue: 0 },
++            ..Theme::default()
++        };
++        let length = usize::try_from(NATIVE_WIDTH * NATIVE_HEIGHT * 4).unwrap();
++        let mut bytes = vec![0xff_u8; length];
++        let pixel = |x: u32, y: u32| usize::try_from((y * NATIVE_WIDTH + x) * 4).unwrap();
++        // XRGB8888 little endian: blue, green, red.
++        let mut frame =
++            Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut bytes).unwrap();
++        bar.render_escape_only(&mut frame, None, &theme).unwrap();
++        assert_eq!(&bytes[pixel(20, 5)..pixel(20, 5) + 3], &[0, 0, 200], "Esc plate themed");
++        assert_eq!(&bytes[pixel(145, 30)..pixel(145, 30) + 3], &[30, 20, 10], "background themed");
++        let mut frame =
++            Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut bytes).unwrap();
++        bar.render_themed(&mut frame, true, StockLevels::default(), None, Some(&theme))
++            .unwrap();
++        let f1 = bar.function_slot(1);
++        let at = pixel(f1.x + 20, 5);
++        assert_eq!(&bytes[at..at + 3], &[0, 0, 200], "F1 plate themed");
 +    }
 +
 +    #[test]
      fn fn_row_is_escape_plus_twelve_uniform_slots_across_the_display() {
          let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
          let expected = [
-@@ -608,10 +709,10 @@
+@@ -608,10 +783,10 @@
      #[test]
      fn normal_row_uses_fixed_grouped_controls() {
          let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
@@ -6153,7 +6434,7 @@
          assert_eq!(items[9].bounds.x + items[9].bounds.width, NATIVE_WIDTH);
          for item in items {
              let action = bar.action_at(
-@@ -699,3 +800,7 @@
+@@ -699,3 +874,7 @@
          assert_eq!(pixels, before);
      }
  }
@@ -6162,7 +6443,7 @@
 +
 +
 --- a/crates/t1-touchbar/src/strip_view.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/crates/t1-touchbar/src/strip_view.rs	2026-12-07 20:13:43.782131675 +0100
++++ b/crates/t1-touchbar/src/strip_view.rs	2026-12-07 21:04:56.064964577 +0100
 @@ -0,0 +1,573 @@
 +//! Downstream: macOS-style look and animation for scenes right of Escape.
 +//!
@@ -6534,7 +6815,7 @@
 +
 +/// A plate with rounded outer corners; a joined side is square. With an
 +/// outline theme the plate colour shows only while pressed, over a ring.
-+fn draw_plate(
++pub(crate) fn draw_plate(
 +    frame: &mut Xrgb8888Frame<'_>,
 +    theme: &Theme,
 +    bounds: RectF,
@@ -7380,3 +7661,12 @@
  # SPDX-License-Identifier: GPL-2.0
  KDIR ?= /lib/modules/$(shell uname -r)/build
  
+--- a/systemd/t1bridge.conf	2026-09-21 00:02:03.000000000 +0200
++++ b/systemd/t1bridge.conf	2026-12-07 20:58:16.598763151 +0100
+@@ -5,3 +5,6 @@
+ d /var/lib/t1bridge/touch-id/catacombs 0700 root root -
+ d /var/lib/t1bridge/touch-id/xart 0700 root root -
+ f /run/lock/t1-touchid-sep.lock 0600 root root -
++# Downstream: the session Touch Bar renderer shares its theme with the login
++# screen here (group-writable by t1bridge members, readable by the greeter).
++d /var/lib/t1bridge-login 2775 root t1bridge -

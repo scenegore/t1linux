@@ -17,9 +17,9 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | No spurious wake on charger | ✅ | TB root-port wake off (`92-mbp-tb-nowake.rules`), T1 USB wake off before S3 |
 | Lid opened during the ~15-20 s pre-sleep phase | ✅ | `mbp-lid-guard`: lid closed at sleep start but open before the actual suspend -> suspend cancelled, hooks run their wake path. Suspends started with the lid open are never cancelled |
 | Idle / menu sleep with the lid open stays asleep | ✅ | the EC raises a spurious lid event (`_Q20`, GPE 0x6F) a few seconds into S3 with the lid open; `mbp-lid-guard` disarms lid wake for sleeps started with the lid open (keyboard, trackpad, power button still wake it) |
-| Package C-states PC6/PC7 | ✅ | `intel_iommu=on,igfx_off` + ASPM on the TB links; idle ~1.6 W package on AC |
+| Package C-states PC6/PC7 | 🟡 | kernel 6.19: works with the Thunderbolt chips on. Kernel 7.3: PC6 stays 0 % with the TB chips on (cause unknown; MCHBAR/PCIe/ACPI/LTR/module diffs ruled out); with TB auto-off (default on battery) PC6 is 0 % on both kernels, yet the whole machine draws ~1.4 W less than TB-on without PC6. 6.19 notes: `intel_iommu=on,igfx_off` + ASPM on the TB links; idle ~1.6 W package on AC |
 | PC6/PC7 after S3 | ✅ | after each resume `mbp-tb-refresh.service`: soft TB re-cycle (root ports to D3 first, no power cut; the chips come back from the S3 power cut in a state that blocks PC6, +1.1 W) then `mbp-dgpu kick` (one Radeon runtime resume/suspend; it shares the CPU PEG controller with the TB ports and must cycle after them). ~1 min after wake: PC6 ~25 %, 1.5 W. USB-C ports drop out once for a few seconds |
-| PC6/PC7 right after boot | ✅ | PC6 30-35 %, PC7 ~16 %, 1.2 W from 1 min after boot (verified 2026-12-06); no extra kick needed |
+| PC6/PC7 right after boot | 🟡 | 6.19 only, with TB chips on: PC6 30-35 %, PC7 ~16 %, 1.2 W from 1 min after boot (verified 2026-12-06); no extra kick needed |
 | Radeon off when idle (BACO) | ✅ | `mbp_baco` forces BACO on the Apple VBIOS; ~6 W saved |
 | Thunderbolt chips off when nothing is plugged in (on battery) | 🟡 | `mbp-tbauto.service`: after 30 s on battery with no USB-C device, display or charger, the TB chips are powered down (`mbp-tb off`); a plug event (GPE 0x55 left / 0x56 right, which fire even with the chips off) powers them back on, device usable ~5 s after plugging in. Saves ~1.4 W at idle (8.97 vs 10.38 W). Charging works with the chips off. Before suspend it powers them on so the normal sleep path runs. Opt out: `touch /etc/mbp-tbauto.disable`; status: `sudo mbp-tbauto status`. New 2026-12-06, day-long use pending |
 | Battery life measured end to end | ✅ | ~61 Wh pack: idle 9.0 W (~6.8 h), YouTube 14.1 W with H.264 forced (~4.3 h, 16.7 W with VP9/AV1 in software), S3 lid closed ~0.65–0.9 W (~1–1.5 %/h, ~3–4 days). Details and method: [BATTERY.md](BATTERY.md) |
@@ -53,7 +53,7 @@ Legend: ✅ works and verified · 🟡 works, needs a user test · ❌ broken / 
 | Touchpad, gestures | ✅ | libinput Apple SPI quirk |
 | Palm rejection / disable-while-typing | 🟡 | enabled; no problems in daily typing, not fully tested |
 | Touch Bar (function keys, media, brightness) | ✅ | t1bridge + patches; relit after S3, no T1 wake from S3 |
-| Touch Bar on the login screen | ✅ | greeter added to the `t1bridge` group |
+| Touch Bar on the login screen | ✅ | greeter added to the `t1bridge` group; uses the theme last set in the extension (greeter check pending) |
 | Touch Bar settings (hide Esc, keyboard Escape) | ✅ | extension preferences; keyboard Escape via XKB options in `~/.config/xkb` (` key, ` ~ moved next to Left Shift on ISO; or Caps Lock) |
 | Touch Bar extras: notifications, now playing, strip buttons, F1–F12 view, themes, icon sets | ✅ | optional, in the Touch Bar app; extension (`notifications.js`, `nowplaying.js`, `theme.js`, `icons.js`) + renderer scene `theme` (t1bridge patch, `theme.rs`). Checked on the hardware 2026-12-07: notifications (Discord), tap opens the app, strip layout. Notifications default to off. Fn row hides Esc too when Esc is hidden |
 | Touch ID enrolment | ✅ | patched libfprint/fprintd |

@@ -88,7 +88,10 @@ the input (playback continues).
    Camera in apps: `install.sh` builds v4l2loopback (DKMS, pinned + hash-checked) and
    enables `mbp-camera.service`; see the README's Camera section.
 6. Touch Bar on the GDM greeter: add `gdm-greeter`…`gdm-greeter-4` to the `t1bridge` group.
-   The greeter shows the renderer's built-in Control Strip (GNOME loads no extensions there).
+   The greeter shows the renderer's built-in Control Strip (GNOME loads no extensions there),
+   in the theme last chosen in the extension: the session renderer stores it in
+   `/var/lib/t1bridge-login/theme.json` (directory from the patched `t1bridge.conf` tmpfiles
+   entry, `root:t1bridge 2775`; run `systemd-tmpfiles --create` once after installing).
    Desktop integration: install `files/bin/t1bridge-gnome-provider` to `/usr/local/libexec/`
    and `files/systemd/user/t1-touchbar.service.d/` to `/etc/systemd/user/`, and copy
    `files/gnome-extension/t1-touchbar@t1linux` to `~/.local/share/gnome-shell/extensions/`,

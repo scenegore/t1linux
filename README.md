@@ -36,7 +36,7 @@ Full table with notes: [docs/STATUS.md](docs/STATUS.md).
 
 - Real S3 deep sleep (lid, menu, idle), including with USB-C hubs, drives and monitors left plugged in
 - Battery: ~9 W idle (~6.8 h), ~14 W YouTube (~4.3 h), ~1 %/h asleep (3-4 days)
-- Low-power idle states (PC6/PC7) at boot and after every wake
+- Low-power idle states (PC6/PC7) at boot and after every wake on kernel 6.19 (not on 7.3 with the Thunderbolt chips on; see docs/STATUS.md)
 - Radeon fully off when idle, wakes for external monitors and for apps you launch on it (see below)
 - Internal panel on Intel, external monitors on USB-C, monitor attached at power-on
 - All four USB-C ports: data, charging, hotplug
@@ -89,9 +89,12 @@ just as well here:
 
 ```sh
 mkdir -p ~/.config/environment.d
-echo GSK_RENDERER=ngl > ~/.config/environment.d/50-gsk-renderer.conf   # host apps
+echo GSK_RENDERER=gl > ~/.config/environment.d/50-gsk-renderer.conf    # host apps
 flatpak override --user --env=GSK_RENDERER=ngl                         # all Flatpaks
 ```
+
+(GTK 4.18 and later call the OpenGL renderer `gl` and only warn about `ngl`; Flatpaks keep
+`ngl` because in older GTK runtimes `gl` still means the old, slower OpenGL renderer.)
 
 Log out and back in for host apps to pick it up. Measured with Calculator: 6 s of Radeon
 time per start before, 0 after. Apps you start on the Radeon on purpose (`DRI_PRIME=1`) are
