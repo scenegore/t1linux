@@ -7767,3 +7767,55 @@
  TimeoutStartSec=35
  TimeoutStopSec=5
  NoNewPrivileges=yes
+--- a/crates/t1-daemons/src/live_standard_fingerprint.rs
++++ b/crates/t1-daemons/src/live_standard_fingerprint.rs
+@@ -526,9 +526,21 @@
+     let environment = live_environment()?;
+     let mut relay =
+         SystemctlKeybagRelay::new(RELAY_CONTROL_TIMEOUT).map_err(|_| LiveStandardFailure::Error)?;
++    // Downstream (MBP T1 keybag budget): the first match after a T1 power-on
++    // restores templates and then needs a second pass. Both passes share one
++    // relay handoff, so the restore costs no extra relay start (keybag load).
+     let result = with_standard_cancellation(active, environment.interface, |cancellation| {
+-        complete_match_after_restore(|| {
+-            run_live_match_pass(active, pair_store, &environment, &mut relay, cancellation)
++        with_authentication_relay_handoff(&mut relay, |_| {
++            complete_match_after_restore(|| {
++                run_live_match_pass(active, pair_store, &environment, cancellation)
++            })
++        })
++        .map_err(|error| match error {
++            AuthenticationLifecycleError::Operation(error) => error,
++            _ if standard_operation_cancelled(active, cancellation) => {
++                LiveStandardFailure::Cancelled
++            }
++            _ => LiveStandardFailure::Error,
+         })
+     })?;
+     match result {
+@@ -541,10 +553,9 @@
+     active: &ActiveStandardOperation,
+     pair_store: &CatacombPairStore,
+     environment: &LiveEnvironment,
+-    relay: &mut SystemctlKeybagRelay,
+     cancellation: &StandardCancellation,
+ ) -> Result<LiveMatchPass, LiveStandardFailure> {
+-    with_authentication_relay_handoff(relay, |_| {
++    {
+         if standard_operation_cancelled(active, cancellation) {
+             return Err(LiveStandardFailure::Cancelled);
+         }
+@@ -574,12 +585,7 @@
+             PreparedKeybagLeaseOutcome::AcquisitionFailed(_)
+             | PreparedKeybagLeaseOutcome::CleanupFailed { .. } => Err(LiveStandardFailure::Error),
+         }
+-    })
+-    .map_err(|error| match error {
+-        AuthenticationLifecycleError::Operation(error) => error,
+-        _ if standard_operation_cancelled(active, cancellation) => LiveStandardFailure::Cancelled,
+-        _ => LiveStandardFailure::Error,
+-    })
++    }
+ }
+ 
+ fn complete_match_after_restore(
