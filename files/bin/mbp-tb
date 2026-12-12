@@ -64,6 +64,12 @@ offside() {
 sus() { local i; for i in $(seq $1); do [ "$(cat $D/$RP/power/runtime_status)" = suspended ] && return 0; sleep 0.1; done; return 1; }
 case ${1:-status} in
   off)
+    # A refresh dropped by this sleep leaves the root ports on auto (runtime D3). offside must start
+    # from "on": run on a D3 port the power cut is not clean (PUPS=0x1) and side 2's link stays down
+    # after resume (12-12 12:24). Sides already off (auto-off, listed in $ST) stay as they are.
+    for s in 1 2; do grep -qx $s $ST 2>/dev/null && continue; side $s; [ -n "$(child $RP)" ] || continue
+      [ "$(cat $D/$RP/power/control)" = on ] || { echo "$RP: root port was on auto (dropped refresh), back on"; echo on > $D/$RP/power/control; sleep 0.2; }
+    done
     # sides already off (mbp-tbauto) got SSPS 3 then, and their PD controllers are unreachable now
     pdstate 3 $(for s in 1 2; do grep -qx $s $ST 2>/dev/null || echo $s; done)
     touch $UD; nd=0   # kept like $ST: "on" re-enables everything listed, then removes it
