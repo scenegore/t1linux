@@ -7670,3 +7670,147 @@
 +# Downstream: the session Touch Bar renderer shares its theme with the login
 +# screen here (group-writable by t1bridge members, readable by the greeter).
 +d /var/lib/t1bridge-login 2775 root t1bridge -
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -231,6 +231,9 @@
+ name = "t1-touchbar"
+ version = "0.0.0"
+ dependencies = [
++ "base64",
++ "serde",
++ "serde_json",
+  "t1-platform",
+  "t1-touchbar-hw",
+ ]
+--- a/crates/t1-daemons/src/xart_daemon.rs
++++ b/crates/t1-daemons/src/xart_daemon.rs
+@@ -16,6 +16,8 @@
+ const ROOT_PATH: &str = "/";
+ const UUID_DIRECTORY: &str = "/dev/disk/by-uuid";
+ const MOUNTINFO_PATH: &str = "/proc/self/mountinfo";
++const BLOCK_DEVICE_DIRECTORY: &str = "/sys/dev/block";
++const BTRFS_DIRECTORY: &str = "/sys/fs/btrfs";
+ const MAX_VOLUME_ENTRIES: usize = 256;
+ const MAX_MOUNTINFO_BYTES: u64 = 1_048_576;
+ 
+@@ -147,12 +149,41 @@
+         Ok(id) => Ok(id),
+         Err(XartDaemonError::RootVolumeUnavailable) => {
+             let backing_device = discover_root_backing_device()?;
+-            select_root_volume_id(backing_device, &candidates)
++            match select_root_volume_id(backing_device, &candidates) {
++                Err(XartDaemonError::RootVolumeUnavailable) => {
++                    // A multi-device btrfs root shares one UUID across all of
++                    // its members, and udev points the by-uuid link at any
++                    // one of them. Accept the volume whose kernel member list
++                    // contains the mounted backing device.
++                    let member = block_device_name(backing_device)?;
++                    select_unique_volume_id(&candidates, |id| {
++                        btrfs_volume_has_member(id, &member)
++                    })
++                }
++                result => result,
++            }
+         }
+         Err(error) => Err(error),
+     }
+ }
+ 
++fn block_device_name(device: u64) -> Result<OsString, XartDaemonError> {
++    let major = ((device >> 8) & 0xfff) | ((device >> 32) & !0xfff);
++    let minor = (device & 0xff) | ((device >> 12) & !0xff);
++    fs::read_link(format!("{BLOCK_DEVICE_DIRECTORY}/{major}:{minor}"))
++        .ok()
++        .and_then(|target| target.file_name().map(OsString::from))
++        .ok_or(XartDaemonError::RootVolumeUnavailable)
++}
++
++fn btrfs_volume_has_member(id: RootVolumeId, member: &OsString) -> bool {
++    let mut path = PathBuf::from(BTRFS_DIRECTORY);
++    path.push(format_uuid(id));
++    path.push("devices");
++    path.push(member);
++    fs::symlink_metadata(path).is_ok()
++}
++
+ fn discover_root_backing_device() -> Result<u64, XartDaemonError> {
+     let metadata =
+         fs::metadata(MOUNTINFO_PATH).map_err(|_| XartDaemonError::RootVolumeUnavailable)?;
+@@ -251,6 +282,33 @@
+     selected.ok_or(XartDaemonError::RootVolumeUnavailable)
+ }
+ 
++/// Selects the single distinct volume that satisfies `matches`; one volume
++/// listed through several by-uuid entries still counts once.
++fn select_unique_volume_id(
++    candidates: &[VolumeCandidate],
++    matches: impl Fn(RootVolumeId) -> bool,
++) -> Result<RootVolumeId, XartDaemonError> {
++    let mut selected: Option<RootVolumeId> = None;
++    for candidate in candidates.iter().copied().filter(|c| matches(c.id)) {
++        match selected {
++            Some(id) if id != candidate.id => return Err(XartDaemonError::RootVolumeAmbiguous),
++            _ => selected = Some(candidate.id),
++        }
++    }
++    selected.ok_or(XartDaemonError::RootVolumeUnavailable)
++}
++
++fn format_uuid(id: RootVolumeId) -> String {
++    let mut text = String::with_capacity(36);
++    for (index, byte) in id.0.iter().enumerate() {
++        if matches!(index, 4 | 6 | 8 | 10) {
++            text.push('-');
++        }
++        text.push_str(&format!("{byte:02x}"));
++    }
++    text
++}
++
+ fn parse_uuid(value: &str) -> Option<RootVolumeId> {
+     if value.len() != 36 {
+         return None;
+@@ -353,6 +411,43 @@
+     }
+ 
+     #[test]
++    fn uuid_formatting_round_trips_in_lowercase() {
++        let value = "aabbccdd-eeff-0011-2233-445566778899";
++        assert_eq!(format_uuid(id(value)), value);
++        assert_eq!(
++            format_uuid(id("AABBCCDD-EEFF-0011-2233-445566778899")),
++            value
++        );
++    }
++
++    #[test]
++    fn member_volume_selection_requires_one_distinct_match() {
++        let root = id("00112233-4455-6677-8899-aabbccddeeff");
++        let other = id("11223344-5566-7788-99aa-bbccddeeff00");
++        let candidates = [
++            VolumeCandidate { device: 17, id: other },
++            VolumeCandidate { device: 29, id: root },
++        ];
++        assert_eq!(
++            select_unique_volume_id(&candidates, |candidate| candidate == root).unwrap(),
++            root
++        );
++        assert!(matches!(
++            select_unique_volume_id(&candidates, |_| false),
++            Err(XartDaemonError::RootVolumeUnavailable)
++        ));
++        assert!(matches!(
++            select_unique_volume_id(&candidates, |_| true),
++            Err(XartDaemonError::RootVolumeAmbiguous)
++        ));
++        let repeated = [candidates[1], candidates[1]];
++        assert_eq!(
++            select_unique_volume_id(&repeated, |candidate| candidate == root).unwrap(),
++            root
++        );
++    }
++
++    #[test]
+     fn root_mount_source_uses_the_exact_root_record_and_decodes_kernel_escapes() {
+         let mountinfo = b"21 20 8:1 / /boot rw - ext4 /dev/synthetic-boot rw\n\
+ 22 20 0:41 /subvolume / rw,relatime - btrfs /dev/mapper/synthetic\\040root rw\n";
