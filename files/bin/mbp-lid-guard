@@ -7,34 +7,16 @@
 #  check   (last, right before systemd-suspend): lid closed at start but open now -> exit 1. The unit
 #          is RequiredBy=systemd-suspend.service, so systemd cancels the suspend and the hook units run
 #          their wake-up paths. A suspend started with the lid open (menu, idle) is never cancelled.
-#          Lid closed now -> lid wake re-armed (so opening the lid wakes it), and USB controller
-#          (xHCI) wake disarmed: plugging in a USB-C hub/adapter (e.g. to charge through it) woke
-#          the closed machine, which logind put back to sleep 10-30 s later. Internal keyboard
-#          (SPI), power button and the lid still wake it.
-#  restore (after resume, ExecStop of mbp-lid-mark): re-arm lid wake if mark disarmed it, and
-#          re-arm the xHCI wake that check disarmed.
+#          Lid closed now -> lid wake re-armed (so opening the lid wakes it).
+#  restore (after resume, ExecStop of mbp-lid-mark): re-arm lid wake if mark disarmed it.
 # Test: /run/mbp-lid-guard.test makes "mark" record "closed" regardless of the real state.
-M=/run/mbp-lid-guard.start; W=/run/mbp-lid-guard.wakeoff; U=/run/mbp-lid-guard.usbwakeoff
+M=/run/mbp-lid-guard.start; W=/run/mbp-lid-guard.wakeoff
 lid() { awk '{print $2}' /proc/acpi/button/lid/*/state 2>/dev/null | head -1; }
 log() { echo "mbp-lid-guard: $*"; }
 lidwake() { # on|off; /proc/acpi/wakeup toggles, so only write when the state differs
   local dev cur; dev=$(awk '$1 ~ /^LID/ {print $1; exit}' /proc/acpi/wakeup); [ -n "$dev" ] || return 0
   cur=$(awk -v d=$dev '$1==d {print $3}' /proc/acpi/wakeup | tr -d '*')
   case "$1:$cur" in on:disabled|off:enabled) echo $dev > /proc/acpi/wakeup; log "lid wake $1 ($dev)";; esac
-}
-usbwake_off() { # disable wake on every xHCI controller that has it, remember which
-  local d; : > $U
-  for d in /sys/bus/pci/devices/*; do
-    [ "$(cat $d/class 2>/dev/null)" = 0x0c0330 ] && [ "$(cat $d/power/wakeup 2>/dev/null)" = enabled ] || continue
-    echo disabled > $d/power/wakeup && echo $d >> $U
-  done
-  [ -s $U ] && log "lid closed: USB controller wake off ($(xargs -n1 basename < $U | tr '\n' ' '))"
-  true
-}
-usbwake_restore() {
-  local d; [ -e $U ] || return 0
-  while read -r d; do [ -w $d/power/wakeup ] && echo enabled > $d/power/wakeup; done < $U
-  rm -f $U; log "USB controller wake restored"
 }
 case "$1" in
   mark)
@@ -47,10 +29,8 @@ case "$1" in
       log "lid reopened during pre-sleep hooks: cancelling the suspend"; exit 1
     fi
     [ "$now" = closed ] && [ -e $W ] && lidwake on
-    [ "$now" = closed ] && usbwake_off
     log "lid ${start:-?} -> ${now:-?}, suspending" ;;
   restore)
-    [ -e $W ] && { lidwake on; rm -f $W; }
-    usbwake_restore; true ;;
+    [ -e $W ] && { lidwake on; rm -f $W; } ; true ;;
   *) echo "usage: $0 mark|check|restore"; exit 2 ;;
 esac
