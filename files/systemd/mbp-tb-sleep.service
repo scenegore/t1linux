@@ -5,8 +5,11 @@ StopWhenUnneeded=yes
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# a pending post-resume refresh (mbp-tb refresh) sees this and drops out instead of delaying the sleep
+ExecStartPre=/usr/bin/touch /run/mbp-tb.sleeping
 ExecStart=/usr/local/sbin/mbp-tb off
 ExecStop=/usr/local/sbin/mbp-tb on
+ExecStopPost=/usr/bin/rm -f /run/mbp-tb.sleeping
 TimeoutStartSec=30
 TimeoutStopSec=60
 [Install]

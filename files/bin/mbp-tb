@@ -6,9 +6,12 @@
 #       L2 exit, link training), DSB0/DSB2._PS0, rescan, ASPM on.
 # The root ports have no CRS SV: we never read the chip's config space while its link is down.
 set -u
-# 9Z-tb-pc6-refresh: serialize off/on/refresh (a suspend that starts during a refresh waits for it)
-if [ -z "${MBP_TB_LOCKED:-}" ] && [ "${1:-status}" != status ]; then exec 9>/run/mbp-tb.lock; flock 9; export MBP_TB_LOCKED=1; fi
+# 9Z-tb-pc6-refresh: serialize off/on. refresh takes the lock itself, only for its off+on, so a
+# suspend that starts during its wait does not queue behind it.
+lock() { exec 9>/run/mbp-tb.lock; flock 9; export MBP_TB_LOCKED=1; }
+case ${1:-status} in status|refresh) ;; *) [ -n "${MBP_TB_LOCKED:-}" ] || lock;; esac
 D=/sys/bus/pci/devices; E=/sys/module/mbp_tbpwr/parameters; ST=/run/mbp-tb.off
+SL=/run/mbp-tb.sleeping   # set by mbp-tb-sleep.service from sleep start until its resume path is done
 child() { ls -d $D/$1/0000:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7] 2>/dev/null | head -1 | xargs -r basename; }
 ev() { echo "$1" > $E/eval 2>/dev/null; r=$?; echo "  $(cat $E/last)"; return $r; }
 side() { case $1 in 1) RP=0000:00:01.1 A='\_SB.PCI0.PEG1' X=XHC2;; 2) RP=0000:00:01.2 A='\_SB.PCI0.PEG2' X=XHC3;; esac; }
@@ -36,39 +39,48 @@ pdstate() { # $1 = 0 (S0) | 3 (S3), then sides
   done; done
 }
 modprobe mbp_iecs 2>/dev/null || true
+# power one side down (mbp-tb off)
+offside() {
+  side $1; local up; up=$(child $RP)
+  grep -qx "$1" $ST 2>/dev/null && { echo "$RP: already powered off (auto-off), leaving it"; return; }
+  [ -n "$up" ] || { echo "$RP: no TB subtree (chip already off/lost), skipping"; return; }
+  echo "$RP: removing $up subtree"; echo 1 > $D/$up/remove
+  sleep 0.5
+  [ -e $D/$up ] && { echo "$RP: $up still present after remove"; return; }
+  [ -e $E/eval ] || { echo "mbp_tbpwr missing: subtree removed but chip left powered"; return; }
+  ev "$A.UPSB.DSB0.NHI0.RTPC 0"; ev "$A.UPSB.DSB2.$X.RTPC 0"
+  ev "$A.UPSB.DSB0._PS3"; ev "$A.UPSB.DSB2._PS3"
+  go2sx
+  echo auto > $D/$RP/power/control
+  # 9C-tb-realoff: make sure the root port really runtime-suspends (PEGx._PS3 -> pins low)
+  if ! sus 5; then
+    echo "$RP: not runtime-suspended after 0.5s, kicking on->auto"
+    echo on > $D/$RP/power/control; sleep 0.3; echo auto > $D/$RP/power/control
+    sus 50 || echo "$RP: WARNING still $(cat $D/$RP/power/runtime_status), chip NOT powered off"
+  fi
+  echo "$RP: $(cat $D/$RP/power/runtime_status), PUPS=$(ev "$A.PUPS" | awk '{print $NF}') pins=$(ev "\\_SB.GGDV $((0x01070004+$1-1))" | awk '{print $NF}')/$(ev "\\_SB.GGDV $((0x01070007+$1-1))" | awk '{print $NF}')"
+  echo $1 >> $ST
+}
+sus() { local i; for i in $(seq $1); do [ "$(cat $D/$RP/power/runtime_status)" = suspended ] && return 0; sleep 0.1; done; return 1; }
 case ${1:-status} in
   off)
-    pdstate 3 1 2
-    : > $UD
+    # sides already off (mbp-tbauto) got SSPS 3 then, and their PD controllers are unreachable now
+    pdstate 3 $(for s in 1 2; do grep -qx $s $ST 2>/dev/null || echo $s; done)
+    touch $UD; nd=0   # kept like $ST: "on" re-enables everything listed, then removes it
     for s in 1 2; do for p in $(usbports $s); do
       d=$(pdev $p); [ -e $d ] || continue
+      grep -qx "$p" $UD && continue
       echo "side $s: $p in use ($(cat $d/product 2>/dev/null || echo ?)), disabling it for sleep"
-      echo 1 > $(pdir $p)/disable && echo $p >> $UD
+      echo 1 > $(pdir $p)/disable && echo $p >> $UD && nd=1
     done; done
-    [ -s $UD ] && sleep 1
+    [ $nd = 1 ] && sleep 1
     /usr/local/sbin/mbp-tb-aspm off || true
-    : > $ST
-    for s in 1 2; do
-      side $s; up=$(child $RP)
-      [ -n "$up" ] || { echo "$RP: no TB subtree (chip already off/lost), skipping"; continue; }
-      echo "$RP: removing $up subtree"; echo 1 > $D/$up/remove
-      sleep 0.5
-      [ -e $D/$up ] && { echo "$RP: $up still present after remove"; continue; }
-      [ -e $E/eval ] || { echo "mbp_tbpwr missing: subtree removed but chip left powered"; continue; }
-      ev "$A.UPSB.DSB0.NHI0.RTPC 0"; ev "$A.UPSB.DSB2.$X.RTPC 0"
-      ev "$A.UPSB.DSB0._PS3"; ev "$A.UPSB.DSB2._PS3"
-      go2sx
-      echo auto > $D/$RP/power/control
-      # 9C-tb-realoff: make sure the root port really runtime-suspends (PEGx._PS3 -> pins low)
-      sus() { for i in $(seq $1); do [ "$(cat $D/$RP/power/runtime_status)" = suspended ] && return 0; sleep 0.1; done; return 1; }
-      if ! sus 5; then
-        echo "$RP: not runtime-suspended after 0.5s, kicking on->auto"
-        echo on > $D/$RP/power/control; sleep 0.3; echo auto > $D/$RP/power/control
-        sus 50 || echo "$RP: WARNING still $(cat $D/$RP/power/runtime_status), chip NOT powered off"
-      fi
-      echo "$RP: $(cat $D/$RP/power/runtime_status), PUPS=$(ev "$A.PUPS" | awk '{print $NF}') pins=$(ev "\\_SB.GGDV $((0x01070004+s-1))" | awk '{print $NF}')/$(ev "\\_SB.GGDV $((0x01070007+s-1))" | awk '{print $NF}')"
-      echo $s >> $ST
-    done ;;
+    # $ST lists the sides powered off by us; it already holds both when mbp-tbauto had them off,
+    # and "on" (resume) powers on exactly those. Removed by "on".
+    touch $ST
+    # one side after the other: powering both down in parallel (~4 s faster) was followed by side 2
+    # not coming back after the next resume (UPSB._PS0, link down, LTSM 0x1e1) on 12-12
+    for s in 1 2; do offside $s; done ;;
   on)
     order=$(cat $ST 2>/dev/null)
     for s in $order; do
@@ -102,7 +114,9 @@ case ${1:-status} in
       case "$drv" in *thunderbolt*xhci_hcd*) ;; *) echo "$RP: side degraded (drivers: $drv), refresh skipped"; exit 0;; esac
     done
     for s in 1 2; do side $s; echo auto > $D/$RP/power/control; done
-    echo "refresh: root ports on auto, waiting ${W}s"; sleep $W
+    echo "refresh: root ports on auto, waiting ${W}s"
+    for i in $(seq $W); do sleep 1; [ -e $SL ] && { echo "refresh: a sleep started, refresh dropped"; exit 0; }; done
+    lock; [ -e $SL ] && { echo "refresh: a sleep started, refresh dropped"; exit 0; }
     "$0" off; "$0" on
     echo "refresh: done" ;;
   status)
