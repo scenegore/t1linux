@@ -4,5 +4,6 @@ After=mbp-tb-sleep.service mbp-dgpu-sleep.service
 [Service]
 Type=oneshot
 ExecStart=-/usr/local/sbin/mbp-tb refresh
-ExecStart=/usr/local/sbin/mbp-dgpu kick
+# skipped when a sleep has started meanwhile (mbp-tb-sleep.service sets the flag)
+ExecStart=/bin/sh -c '[ -e /run/mbp-tb.sleeping ] || exec /usr/local/sbin/mbp-dgpu kick'
 TimeoutStartSec=180

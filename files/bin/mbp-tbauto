@@ -6,8 +6,10 @@
 #  Off  : on battery, nothing on the TB/USB-C side (no TB devices, no USB devices behind XHC2/XHC3 or the
 #         PCH USB-C ports, no external display) for $IDLE s, and no other mbp-tb run in progress.
 #  On   : any GPE 0x55/0x56 count change while we hold TB off.
-#  Sleep: "presleep" (ExecStartPre of mbp-tb-sleep.service) turns TB back on first, so suspend/resume and
-#         the 9Z refresh run exactly the path they always ran.
+#  Sleep: "presleep" (ExecStartPre of mbp-tb-sleep.service) hands auto-off chips to the sleep path: they
+#         stay off (auto-off used the same "mbp-tb off", /run/mbp-tb.off lists both sides), "mbp-tb off"
+#         leaves them, and the resume "mbp-tb on" powers them on as after any sleep. Saves ~20 s of
+#         power-on + power-off before a battery sleep.
 # Config: /etc/mbp-tbauto.disable (exists = never power off), /etc/mbp-tbauto.idle (seconds, default 30)
 set -u
 TB=/usr/local/sbin/mbp-tb
@@ -40,7 +42,7 @@ gpes() { local a b; read -r a _ < $G/gpe55; read -r b _ < $G/gpe56; echo "$a/$b"
 
 case ${1:-run} in
   presleep)
-    if [ -e $FLAG ]; then log "presleep: TB was auto-off, powering on before suspend"; rm -f $FLAG; $TB on >/dev/null; fi
+    if [ -e $FLAG ]; then log "presleep: TB is auto-off, sleeping with it off (resume powers it on)"; rm -f $FLAG; fi
     exit 0 ;;
   status)
     [ -e $FLAG ] && echo "TB: auto-off" || echo "TB: on"
