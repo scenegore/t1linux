@@ -42,301 +42,6 @@
  enum t1_seqpacket_status t1_seqpacket_listener_ready(
  	int listener_descriptor, int *ready);
  
---- a/crates/t1-daemons/src/auth_lifecycle.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/src/auth_lifecycle.rs	2026-12-05 23:51:03.454178768 +0100
-@@ -31,6 +31,16 @@
-     ///
-     /// Returns a redaction-safe recovery failure.
-     fn start_relay(&mut self) -> Result<(), Self::Error>;
-+
-+    /// Downstream (MBP Touch ID latency): queues the relay restart without
-+    /// waiting for it to become ready. Defaults to [`Self::start_relay`].
-+    ///
-+    /// # Errors
-+    ///
-+    /// Returns a redaction-safe recovery failure.
-+    fn start_relay_no_wait(&mut self) -> Result<(), Self::Error> {
-+        self.start_relay()
-+    }
- }
- 
- /// Stage of a caller-owned authentication lifecycle failure.
-@@ -119,15 +129,27 @@
-     Runtime: AuthenticationRelayRuntime,
-     Operation: FnOnce(&mut Runtime) -> Result<Success, OperationError>,
- {
--    let relay_active =
--        runtime
--            .relay_is_active()
--            .map_err(|error| AuthenticationLifecycleError::Runtime {
--                stage: AuthenticationLifecycleStage::RelayHealth,
--                error,
--            })?;
--    if !relay_active {
--        return Err(AuthenticationLifecycleError::RelayInactive);
-+    // Downstream (MBP S3): the relay dies when the T1 drops power in suspend,
-+    // and the lock screen asks for a match while systemd's restart timer is
-+    // still pending (the unit then reports "activating", which the health
-+    // query treats as unknown). Instead of failing at once, start the relay
-+    // and wait for it (bounded by the runtime's timeout). If that start fails
-+    // the original health result is reported, so a broken relay still fails.
-+    match runtime.relay_is_active() {
-+        Ok(true) => {}
-+        Ok(false) => {
-+            if runtime.start_relay().is_err() {
-+                return Err(AuthenticationLifecycleError::RelayInactive);
-+            }
-+        }
-+        Err(error) => {
-+            if runtime.start_relay().is_err() {
-+                return Err(AuthenticationLifecycleError::Runtime {
-+                    stage: AuthenticationLifecycleStage::RelayHealth,
-+                    error,
-+                });
-+            }
-+        }
-     }
- 
-     let primary = catch_unwind(AssertUnwindSafe(|| match runtime.stop_relay() {
-@@ -138,7 +160,19 @@
-         }),
-     }));
- 
--    let recovery = catch_unwind(AssertUnwindSafe(|| runtime.start_relay()));
-+    // Downstream (MBP Touch ID latency): after a successful operation, queue
-+    // the relay restart instead of waiting ~1.5s for it to become ready
-+    // before the match is reported. A later authentication that finds the
-+    // relay still starting waits for it via the start path above. Failure
-+    // paths keep the blocking, verified restart.
-+    let succeeded = matches!(primary, Ok(Ok(_)));
-+    let recovery = catch_unwind(AssertUnwindSafe(|| {
-+        if succeeded {
-+            runtime.start_relay_no_wait()
-+        } else {
-+            runtime.start_relay()
-+        }
-+    }));
-     match recovery {
-         Err(payload) => resume_unwind(payload),
-         Ok(Err(error)) => Err(AuthenticationLifecycleError::Runtime {
-@@ -201,6 +235,34 @@
-             self.calls.push("relay-start");
-             self.restart
-         }
-+
-+        fn start_relay_no_wait(&mut self) -> Result<(), Self::Error> {
-+            self.calls.push("relay-start-no-wait");
-+            self.restart
-+        }
-+    }
-+
-+    #[test]
-+    fn success_queues_relay_restart_without_waiting() {
-+        let mut runtime = FakeRuntime::healthy();
-+        let result = with_authentication_relay_handoff(&mut runtime, |_| {
-+            Ok::<_, OperationFailure>(7)
-+        });
-+        assert!(matches!(result, Ok(7)));
-+        assert_eq!(
-+            runtime.calls,
-+            ["relay-health", "relay-stop", "relay-start-no-wait"]
-+        );
-+    }
-+
-+    #[test]
-+    fn failure_keeps_blocking_relay_restart() {
-+        let mut runtime = FakeRuntime::healthy();
-+        let result = with_authentication_relay_handoff(&mut runtime, |_| {
-+            Err::<(), _>(OperationFailure)
-+        });
-+        assert!(matches!(result, Err(AuthenticationLifecycleError::Operation(_))));
-+        assert_eq!(runtime.calls, ["relay-health", "relay-stop", "relay-start"]);
-     }
- 
-     #[test]
-@@ -218,7 +280,7 @@
-                 "relay-health",
-                 "relay-stop",
-                 "prepared-keybag-operation",
--                "relay-start",
-+                "relay-start-no-wait",
-             ]
-         );
-     }
-@@ -242,22 +304,46 @@
-     fn inactive_or_uncheckable_relay_stops_before_handoff() {
-         let mut runtime = FakeRuntime::healthy();
-         runtime.relay_active = Ok(false);
-+        runtime.restart = Err(RuntimeFailure::Restart);
-         assert!(matches!(
-             with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
-             Err(AuthenticationLifecycleError::RelayInactive)
-         ));
--        assert_eq!(runtime.calls, ["relay-health"]);
-+        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
-+
-+        let mut runtime = FakeRuntime::healthy();
-+        runtime.relay_active = Ok(false);
-+        assert!(matches!(
-+            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
-+            Ok(())
-+        ));
-+        assert_eq!(
-+            runtime.calls,
-+            ["relay-health", "relay-start", "relay-stop", "relay-start-no-wait"]
-+        );
- 
-         let mut runtime = FakeRuntime::healthy();
-         runtime.relay_active = Err(RuntimeFailure::Health);
-+        runtime.restart = Err(RuntimeFailure::Restart);
-         assert!(matches!(
-             with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
-             Err(AuthenticationLifecycleError::Runtime {
-                 stage: AuthenticationLifecycleStage::RelayHealth,
--                ..
-+                error: RuntimeFailure::Health,
-             })
-         ));
--        assert_eq!(runtime.calls, ["relay-health"]);
-+        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
-+
-+        let mut runtime = FakeRuntime::healthy();
-+        runtime.relay_active = Err(RuntimeFailure::Health);
-+        assert!(matches!(
-+            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
-+            Ok(())
-+        ));
-+        assert_eq!(
-+            runtime.calls,
-+            ["relay-health", "relay-start", "relay-stop", "relay-start-no-wait"]
-+        );
-     }
- 
-     #[test]
-@@ -272,7 +358,7 @@
-                     ..
-                 })
-             ));
--            assert_eq!(runtime.calls.last(), Some(&"relay-start"));
-+            assert!(runtime.calls.last().unwrap().starts_with("relay-start"));
-         }
-     }
- 
---- a/crates/t1-daemons/src/keybag_relay.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/src/keybag_relay.rs	2026-12-05 23:50:26.524415320 +0100
-@@ -15,6 +15,7 @@
- 
- const IS_ACTIVE_ARGS: &[&str] = &["is-active", RELAY_UNIT];
- const START_ARGS: &[&str] = &["start", RELAY_UNIT];
-+const START_NO_BLOCK_ARGS: &[&str] = &["start", "--no-block", RELAY_UNIT];
- const STOP_ARGS: &[&str] = &["stop", RELAY_UNIT];
- 
- /// Static, redacted keybag-relay control failure.
-@@ -80,6 +81,10 @@
-     fn start(&mut self) -> Result<(), Self::Error> {
-         self.control.transition(ServiceAction::Start)
-     }
-+
-+    fn start_no_wait(&mut self) -> Result<(), Self::Error> {
-+        self.control.queue_start()
-+    }
- }
- 
- struct RelayControl<Runner> {
-@@ -114,6 +119,18 @@
-         Ok(())
-     }
- 
-+    /// Queues a start job without waiting for readiness or verifying state.
-+    fn queue_start(&mut self) -> Result<(), KeybagRelayError> {
-+        let deadline = self.deadline()?;
-+        let result = self
-+            .runner
-+            .run(ServiceAction::StartNoBlock.invocation(), deadline)?;
-+        if !result.exit.success() {
-+            return Err(KeybagRelayError::UnexpectedExit);
-+        }
-+        Ok(())
-+    }
-+
-     fn query(&mut self, deadline: Instant) -> Result<ServiceState, KeybagRelayError> {
-         let result = self
-             .runner
-@@ -147,6 +164,10 @@
-     fn start(&mut self) -> Result<(), Self::Error> {
-         self.transition(ServiceAction::Start)
-     }
-+
-+    fn start_no_wait(&mut self) -> Result<(), Self::Error> {
-+        self.queue_start()
-+    }
- }
- 
- #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -160,6 +181,7 @@
- enum ServiceAction {
-     Query,
-     Start,
-+    StartNoBlock,
-     Stop,
- }
- 
-@@ -168,6 +190,7 @@
-         let args = match self {
-             Self::Query => IS_ACTIVE_ARGS,
-             Self::Start => START_ARGS,
-+            Self::StartNoBlock => START_NO_BLOCK_ARGS,
-             Self::Stop => STOP_ARGS,
-         };
-         CommandInvocation {
-@@ -178,7 +201,7 @@
-             stdin: StdioPolicy::Null,
-             stdout: match self {
-                 Self::Query => StdioPolicy::Capture,
--                Self::Start | Self::Stop => StdioPolicy::Null,
-+                Self::Start | Self::StartNoBlock | Self::Stop => StdioPolicy::Null,
-             },
-             stderr: StdioPolicy::Null,
-         }
-@@ -186,7 +209,7 @@
- 
-     const fn expected_state(self) -> ServiceState {
-         match self {
--            Self::Start => ServiceState::Active,
-+            Self::Start | Self::StartNoBlock => ServiceState::Active,
-             Self::Stop | Self::Query => ServiceState::Inactive,
-         }
-     }
---- a/crates/t1-daemons/src/sep_lifecycle.rs	2026-09-21 00:02:03.000000000 +0200
-+++ b/crates/t1-daemons/src/sep_lifecycle.rs	2026-12-05 23:50:26.519354706 +0100
-@@ -36,6 +36,16 @@
-     ///
-     /// Returns a redaction-safe control-plane failure.
-     fn start(&mut self) -> Result<(), Self::Error>;
-+
-+    /// Downstream (MBP Touch ID latency): queues a relay start without
-+    /// waiting for readiness. Defaults to the blocking [`Self::start`].
-+    ///
-+    /// # Errors
-+    ///
-+    /// Returns a redaction-safe control-plane failure.
-+    fn start_no_wait(&mut self) -> Result<(), Self::Error> {
-+        self.start()
-+    }
- }
- 
- /// Native SEP/keybag/ACM enrollment lease used after relay handoff.
-@@ -120,6 +130,10 @@
-     fn start_relay(&mut self) -> Result<(), Self::Error> {
-         self.start()
-     }
-+
-+    fn start_relay_no_wait(&mut self) -> Result<(), Self::Error> {
-+        self.start_no_wait()
-+    }
- }
- 
- /// Creates the protected `T1Bridge` keybag only when it is absent.
 --- a/crates/t1-platform/src/ffi.rs	2026-09-21 00:02:03.000000000 +0200
 +++ b/crates/t1-platform/src/ffi.rs	2026-12-07 12:33:22.648006659 +0100
 @@ -320,6 +320,8 @@
@@ -7814,3 +7519,251 @@
      fn root_mount_source_uses_the_exact_root_record_and_decodes_kernel_escapes() {
          let mountinfo = b"21 20 8:1 / /boot rw - ext4 /dev/synthetic-boot rw\n\
  22 20 0:41 /subvolume / rw,relatime - btrfs /dev/mapper/synthetic\\040root rw\n";
+--- a/crates/t1-daemons/src/auth_lifecycle.rs
++++ b/crates/t1-daemons/src/auth_lifecycle.rs
+@@ -102,10 +102,11 @@
+ /// Runs caller-owned authentication setup after stopping the shared relay and
+ /// drops that setup before restarting the relay.
+ ///
+-/// A healthy relay is required before mutation. Once relay stop is attempted,
+-/// restart is unconditionally attempted—even when stop reports failure. A
+-/// restart failure overrides every earlier outcome because shared keybag
+-/// service has not been recovered.
++/// A healthy relay is required before mutation; an inactive one is started on
++/// demand. After a successful operation the relay stays stopped (downstream:
++/// T1 keybag load budget). After any failure, including a failed stop, restart
++/// is attempted, and a restart failure overrides the earlier outcome because
++/// shared keybag service has not been recovered.
+ ///
+ /// # Errors
+ ///
+@@ -119,15 +120,27 @@
+     Runtime: AuthenticationRelayRuntime,
+     Operation: FnOnce(&mut Runtime) -> Result<Success, OperationError>,
+ {
+-    let relay_active =
+-        runtime
+-            .relay_is_active()
+-            .map_err(|error| AuthenticationLifecycleError::Runtime {
+-                stage: AuthenticationLifecycleStage::RelayHealth,
+-                error,
+-            })?;
+-    if !relay_active {
+-        return Err(AuthenticationLifecycleError::RelayInactive);
++    // Downstream (MBP S3): the relay dies when the T1 drops power in suspend,
++    // and the lock screen asks for a match while systemd's restart timer is
++    // still pending (the unit then reports "activating", which the health
++    // query treats as unknown). Instead of failing at once, start the relay
++    // and wait for it (bounded by the runtime's timeout). If that start fails
++    // the original health result is reported, so a broken relay still fails.
++    match runtime.relay_is_active() {
++        Ok(true) => {}
++        Ok(false) => {
++            if runtime.start_relay().is_err() {
++                return Err(AuthenticationLifecycleError::RelayInactive);
++            }
++        }
++        Err(error) => {
++            if runtime.start_relay().is_err() {
++                return Err(AuthenticationLifecycleError::Runtime {
++                    stage: AuthenticationLifecycleStage::RelayHealth,
++                    error,
++                });
++            }
++        }
+     }
+ 
+     let primary = catch_unwind(AssertUnwindSafe(|| match runtime.stop_relay() {
+@@ -138,6 +151,16 @@
+         }),
+     }));
+ 
++    // Downstream (MBP T1 keybag budget): every relay start loads the keybag
++    // into the SEP, and the T1 accepts only ~68 loads per power-on. After a
++    // successful operation the relay is left stopped; the next operation
++    // starts it on demand through the health path above, so each
++    // authentication costs one load and a wake without one costs none.
++    // Failure paths keep the blocking, verified restart.
++    let primary = match primary {
++        Ok(Ok(success)) => return Ok(success),
++        other => other,
++    };
+     let recovery = catch_unwind(AssertUnwindSafe(|| runtime.start_relay()));
+     match recovery {
+         Err(payload) => resume_unwind(payload),
+@@ -204,6 +227,26 @@
+     }
+ 
+     #[test]
++    fn success_leaves_the_relay_stopped() {
++        let mut runtime = FakeRuntime::healthy();
++        let result = with_authentication_relay_handoff(&mut runtime, |_| {
++            Ok::<_, OperationFailure>(7)
++        });
++        assert!(matches!(result, Ok(7)));
++        assert_eq!(runtime.calls, ["relay-health", "relay-stop"]);
++    }
++
++    #[test]
++    fn failure_keeps_blocking_relay_restart() {
++        let mut runtime = FakeRuntime::healthy();
++        let result = with_authentication_relay_handoff(&mut runtime, |_| {
++            Err::<(), _>(OperationFailure)
++        });
++        assert!(matches!(result, Err(AuthenticationLifecycleError::Operation(_))));
++        assert_eq!(runtime.calls, ["relay-health", "relay-stop", "relay-start"]);
++    }
++
++    #[test]
+     fn relay_handoff_brackets_all_caller_owned_resources() {
+         let mut runtime = FakeRuntime::healthy();
+         let result = with_authentication_relay_handoff(&mut runtime, |runtime| {
+@@ -218,7 +261,6 @@
+                 "relay-health",
+                 "relay-stop",
+                 "prepared-keybag-operation",
+-                "relay-start",
+             ]
+         );
+     }
+@@ -242,38 +284,68 @@
+     fn inactive_or_uncheckable_relay_stops_before_handoff() {
+         let mut runtime = FakeRuntime::healthy();
+         runtime.relay_active = Ok(false);
++        runtime.restart = Err(RuntimeFailure::Restart);
+         assert!(matches!(
+             with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
+             Err(AuthenticationLifecycleError::RelayInactive)
+         ));
+-        assert_eq!(runtime.calls, ["relay-health"]);
++        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
++
++        let mut runtime = FakeRuntime::healthy();
++        runtime.relay_active = Ok(false);
++        assert!(matches!(
++            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
++            Ok(())
++        ));
++        assert_eq!(
++            runtime.calls,
++            ["relay-health", "relay-start", "relay-stop"]
++        );
+ 
+         let mut runtime = FakeRuntime::healthy();
+         runtime.relay_active = Err(RuntimeFailure::Health);
++        runtime.restart = Err(RuntimeFailure::Restart);
+         assert!(matches!(
+             with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
+             Err(AuthenticationLifecycleError::Runtime {
+                 stage: AuthenticationLifecycleStage::RelayHealth,
+-                ..
++                error: RuntimeFailure::Health,
+             })
+         ));
+-        assert_eq!(runtime.calls, ["relay-health"]);
++        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
++
++        let mut runtime = FakeRuntime::healthy();
++        runtime.relay_active = Err(RuntimeFailure::Health);
++        assert!(matches!(
++            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
++            Ok(())
++        ));
++        assert_eq!(
++            runtime.calls,
++            ["relay-health", "relay-start", "relay-stop"]
++        );
+     }
+ 
+     #[test]
+-    fn restart_failure_overrides_success_or_any_primary_failure() {
+-        for inner in [Ok(()), Err(OperationFailure)] {
+-            let mut runtime = FakeRuntime::healthy();
+-            runtime.restart = Err(RuntimeFailure::Restart);
+-            assert!(matches!(
+-                with_authentication_relay_handoff(&mut runtime, |_| inner),
+-                Err(AuthenticationLifecycleError::Runtime {
+-                    stage: AuthenticationLifecycleStage::RelayRecovery,
+-                    ..
+-                })
+-            ));
+-            assert_eq!(runtime.calls.last(), Some(&"relay-start"));
+-        }
++    fn restart_failure_overrides_a_primary_failure_and_success_never_restarts() {
++        let mut runtime = FakeRuntime::healthy();
++        runtime.restart = Err(RuntimeFailure::Restart);
++        assert!(matches!(
++            with_authentication_relay_handoff(&mut runtime, |_| Err::<(), _>(OperationFailure)),
++            Err(AuthenticationLifecycleError::Runtime {
++                stage: AuthenticationLifecycleStage::RelayRecovery,
++                ..
++            })
++        ));
++        assert_eq!(runtime.calls.last(), Some(&"relay-start"));
++
++        let mut runtime = FakeRuntime::healthy();
++        runtime.restart = Err(RuntimeFailure::Restart);
++        assert!(matches!(
++            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
++            Ok(())
++        ));
++        assert_eq!(runtime.calls, ["relay-health", "relay-stop"]);
+     }
+ 
+     #[test]
+--- a/crates/t1-daemons/src/enrollment_lifecycle.rs
++++ b/crates/t1-daemons/src/enrollment_lifecycle.rs
+@@ -109,7 +109,9 @@
+                 stage: EnrollmentLifecycleStage::RelayHealth,
+                 error,
+             })?;
+-    if !relay_active {
++    // Downstream (MBP T1 keybag budget): authentication leaves the relay
++    // stopped, so start it on demand; a relay that cannot start still fails.
++    if !relay_active && runtime.start_relay().is_err() {
+         return Err(EnrollmentLifecycleError::RelayInactive);
+     }
+ 
+@@ -695,11 +697,22 @@
+     fn health_and_stop_failures_bound_mutation_and_recovery() {
+         let mut runtime = FakeRuntime::healthy();
+         runtime.relay_active = Ok(false);
++        runtime.restart = Err(RuntimeFailure::Restart);
+         assert!(matches!(
+             with_enrollment_relay_handoff(&mut runtime, |_| Ok::<(), OperationFailure>(())),
+             Err(EnrollmentLifecycleError::RelayInactive)
+         ));
+-        assert_eq!(runtime.calls, ["relay-health"]);
++        assert_eq!(runtime.calls, ["relay-health", "relay-start"]);
++
++        let mut runtime = FakeRuntime::healthy();
++        runtime.relay_active = Ok(false);
++        assert!(
++            with_enrollment_relay_handoff(&mut runtime, |_| Ok::<(), OperationFailure>(())).is_ok()
++        );
++        assert_eq!(
++            runtime.calls,
++            ["relay-health", "relay-start", "relay-stop", "relay-start"]
++        );
+ 
+         let mut runtime = FakeRuntime::healthy();
+         runtime.relay_active = Err(RuntimeFailure::Health);
+--- a/systemd/t1bridge-keybag.service
++++ b/systemd/t1bridge-keybag.service
+@@ -11,11 +11,11 @@
+ User=root
+ Group=root
+ UMask=0077
+-Restart=on-failure
+-RestartSec=2
+-# Preserve the quick boot retry without hammering a persistently failed SEP.
+-RestartSteps=5
+-RestartMaxDelaySec=60
++# Downstream (MBP T1 keybag budget): every start loads the keybag into the SEP
++# and the T1 accepts only ~68 loads per power-on. The relay dies when the T1
++# loses power in S3; it is not restarted here: the Touch ID broker starts it
++# on demand before the next authentication or enrollment.
++Restart=no
+ TimeoutStartSec=35
+ TimeoutStopSec=5
+ NoNewPrivileges=yes
