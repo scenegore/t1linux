@@ -7819,3 +7819,94 @@
  }
  
  fn complete_match_after_restore(
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_fn.c
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_fn.c
+@@ -9,7 +9,9 @@
+ #include <stdbool.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
++#include <stdio.h>
+ #include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <unistd.h>
+ 
+ #define BITS_PER_WORD (sizeof(unsigned long) * 8U)
+@@ -62,12 +64,39 @@
+ 	return T1_TOUCHBAR_IO_OK;
+ }
+ 
++/*
++ * A keyboard remapper (uinput clone that grabs the real keyboard) exposes a
++ * second node with the same identity.  The grabbed real node delivers no
++ * events, so the virtual clone is the one to read.  Returns 1 for a node
++ * under /sys/devices/virtual, 0 otherwise.
++ */
++static int input_node_is_virtual(int descriptor)
++{
++	struct stat metadata;
++	char link[64];
++	char target[512];
++	ssize_t length;
++
++	if (fstat(descriptor, &metadata) != 0)
++		return 0;
++	if (snprintf(link, sizeof(link), "/sys/dev/char/%u:%u",
++		     major(metadata.st_rdev), minor(metadata.st_rdev)) >=
++	    (int)sizeof(link))
++		return 0;
++	length = readlink(link, target, sizeof(target) - 1U);
++	if (length <= 0)
++		return 0;
++	target[length] = '\0';
++	return strstr(target, "/devices/virtual/") != NULL;
++}
++
+ enum t1_touchbar_io_status t1_touchbar_fn_open(int *descriptor)
+ {
+ 	DIR *directory;
+ 	struct dirent *entry;
+ 	int directory_descriptor;
+ 	int selected = -1;
++	int selected_virtual = -1;
+ 	enum t1_touchbar_io_status failure = T1_TOUCHBAR_IO_ERROR_DISCOVERY;
+ 
+ 	if (descriptor == NULL)
+@@ -98,17 +127,32 @@
+ 			(void)close(candidate);
+ 			continue;
+ 		}
+-		if (selected >= 0) {
+-			(void)close(candidate);
+-			(void)close(selected);
+-			(void)closedir(directory);
+-			return T1_TOUCHBAR_IO_ERROR_AMBIGUOUS;
++		{
++			int *slot = input_node_is_virtual(candidate) ?
++					    &selected_virtual : &selected;
++
++			if (*slot >= 0) {
++				(void)close(candidate);
++				(void)close(*slot);
++				if (slot == &selected_virtual && selected >= 0)
++					(void)close(selected);
++				if (slot == &selected && selected_virtual >= 0)
++					(void)close(selected_virtual);
++				(void)closedir(directory);
++				return T1_TOUCHBAR_IO_ERROR_AMBIGUOUS;
++			}
++			*slot = candidate;
+ 		}
+-		selected = candidate;
++	}
++	if (selected_virtual >= 0) {
++		if (selected >= 0)
++			(void)close(selected);
++		selected = selected_virtual;
+ 	}
+ 	if (errno != 0) {
+ 		if (selected >= 0)
+ 			(void)close(selected);
++		selected = -1;
+ 		failure = T1_TOUCHBAR_IO_ERROR_DISCOVERY;
+ 	}
+ 	if (closedir(directory) != 0) {
