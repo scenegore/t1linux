@@ -1,0 +1,137 @@
+#!/usr/bin/python3 -I
+# mbp-escape-remap: make the key left of 1 a real Escape key on the built-in
+# keyboard, for a Touch Bar Mac.
+#
+# The XKB option (t1linux:grave_escape*) only changes the keysym, so apps that
+# read physical key codes (games such as Roblox/Sober, some browser pages)
+# still see KEY_GRAVE. applespi has no scancode table (EVIOCSKEYCODE fails), so
+# udev hwdb cannot remap it either. This daemon grabs the "Apple SPI Keyboard"
+# evdev node and re-emits every event on a uinput clone with the same name and
+# ids (so libinput still treats it as the internal keyboard, incl.
+# disable-while-typing), changing only:
+#     KEY_GRAVE (left of 1)          -> KEY_ESC
+#     KEY_102ND (ISO key, by LShift) -> KEY_GRAVE   (MBP_ESCAPE_NO_LSGT=1 to skip)
+# LED changes (Caps Lock) written to the clone are passed back to the keyboard.
+# Python standard library only. Turn off the XKB option when this runs, or the
+# moved ` key is turned into Escape a second time.
+import errno, fcntl, os, select, signal, struct, sys, time
+
+NAME = os.environ.get("MBP_ESCAPE_DEVICE", "Apple SPI Keyboard")
+EV_SYN, EV_KEY, EV_MSC, EV_LED = 0x00, 0x01, 0x04, 0x11
+KEY_ESC, KEY_GRAVE, KEY_102ND = 1, 41, 86
+REMAP = {KEY_GRAVE: KEY_ESC}
+if os.environ.get("MBP_ESCAPE_NO_LSGT") != "1":
+    REMAP[KEY_102ND] = KEY_GRAVE
+
+EVENT = struct.Struct("llHHi")          # struct input_event (64-bit time)
+KEY_MAX, LED_MAX = 0x2FF, 0x0F
+
+def _ioc(d, t, nr, size):
+    return (d << 30) | (size << 16) | (ord(t) << 8) | nr
+def eviocgbit(ev, size): return _ioc(2, "E", 0x20 + ev, size)
+EVIOCGRAB = _ioc(1, "E", 0x90, 4)
+EVIOCGID = _ioc(2, "E", 0x02, 8)
+UI_DEV_CREATE = _ioc(0, "U", 1, 0)
+UI_DEV_DESTROY = _ioc(0, "U", 2, 0)
+UI_DEV_SETUP = _ioc(1, "U", 3, 92)      # struct uinput_setup
+UI_SET_EVBIT = _ioc(1, "U", 100, 4)
+UI_SET_KEYBIT = _ioc(1, "U", 101, 4)
+UI_SET_LEDBIT = _ioc(1, "U", 105, 4)
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+def find_device():
+    base = "/sys/class/input"
+    for e in sorted(os.listdir(base)):
+        if not e.startswith("event"):
+            continue
+        try:
+            with open(f"{base}/{e}/device/name") as f:
+                if f.read().strip() == NAME:
+                    return f"/dev/input/{e}"
+        except OSError:
+            pass
+    return None
+
+def bits(fd, ev, maxcode):
+    buf = bytearray((maxcode + 8) // 8)
+    fcntl.ioctl(fd, eviocgbit(ev, len(buf)), buf)
+    return [i for i in range(maxcode + 1) if buf[i // 8] >> (i % 8) & 1]
+
+def make_clone(src):
+    ids = bytearray(8)
+    fcntl.ioctl(src, EVIOCGID, ids)
+    keys = set(bits(src, EV_KEY, KEY_MAX)) | {KEY_ESC, KEY_GRAVE}
+    leds = bits(src, EV_LED, LED_MAX)
+    ui = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK)
+    # No EV_REP: the keyboard's own repeat events (value 2) are passed through,
+    # so the clone must not run a second kernel autorepeat.
+    for ev in (EV_SYN, EV_KEY) + ((EV_LED,) if leds else ()):
+        fcntl.ioctl(ui, UI_SET_EVBIT, ev)
+    for k in sorted(keys):
+        fcntl.ioctl(ui, UI_SET_KEYBIT, k)
+    for l in leds:
+        fcntl.ioctl(ui, UI_SET_LEDBIT, l)
+    setup = bytes(ids) + NAME.encode()[:79].ljust(80, b"\0") + struct.pack("I", 0)
+    fcntl.ioctl(ui, UI_DEV_SETUP, setup)
+    fcntl.ioctl(ui, UI_DEV_CREATE)
+    return ui
+
+def run(path):
+    src = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    ui = make_clone(src)
+    time.sleep(0.3)        # let udev/libinput see the clone before keys move
+    try:
+        fcntl.ioctl(src, EVIOCGRAB, 1)
+    except OSError as e:
+        log(f"cannot grab {path}: {e}")
+        os.close(ui); os.close(src)
+        return 1
+    log(f"remapping {path} ({NAME}): " +
+        ", ".join(f"{a}->{b}" for a, b in REMAP.items()))
+    poll = select.poll()
+    poll.register(src, select.POLLIN)
+    poll.register(ui, select.POLLIN)
+    try:
+        while True:
+            for fd, mask in poll.poll():
+                if mask & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                    log("keyboard went away"); return 1
+                data = os.read(fd, EVENT.size * 64)
+                if fd == src:
+                    out = bytearray()
+                    for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                        s, us, t, c, v = EVENT.unpack_from(data, off)
+                        if t == EV_KEY:
+                            c = REMAP.get(c, c)
+                        out += EVENT.pack(s, us, t, c, v)
+                    os.write(ui, out)
+                else:   # LED state set by the compositor on the clone
+                    for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                        s, us, t, c, v = EVENT.unpack_from(data, off)
+                        if t == EV_LED:
+                            os.write(src, EVENT.pack(0, 0, EV_LED, c, v) +
+                                          EVENT.pack(0, 0, EV_SYN, 0, 0))
+    except OSError as e:
+        if e.errno not in (errno.ENODEV, errno.EIO):
+            raise
+        log(f"keyboard went away: {e}")
+        return 1
+    finally:
+        try: fcntl.ioctl(src, EVIOCGRAB, 0)
+        except OSError: pass
+        try: fcntl.ioctl(ui, UI_DEV_DESTROY)
+        except OSError: pass
+        os.close(ui); os.close(src)
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    path = find_device()
+    if not path:
+        log(f"no input device named {NAME!r}")
+        return 1
+    return run(path)
+
+if __name__ == "__main__":
+    sys.exit(main())
