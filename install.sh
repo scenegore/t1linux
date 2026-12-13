@@ -105,6 +105,8 @@ units="$units mbp-tbauto.service"   # TB chips off on battery with nothing plugg
 units="$units mbp-wifi-akmfix.service"   # eduroam / WPA2-Enterprise on the BCM43602 (needs python3-gobject)
 units="$units mbp-camera.service"   # T1 camera usable in normal apps (decodes H.264 only while an app streams)
 # mbp-tb-refresh.service is not enabled: mbp-tb-sleep starts it after each resume (95-refresh.conf)
+# mbp-escape-remap.service is opt-in: key left of 1 = real Escape in every app (games too);
+#   enable it and set the Touch Bar extension's keyboard-escape to none (else ` is remapped twice)
 [ $has_dgpu = 1 ] && units="$units mbp-dgpu-sleep.service"
 systemctl cat t1-touchbar-hw.service >/dev/null 2>&1 && units="$units mbp-t1-sleep.service"
 run systemctl enable $units

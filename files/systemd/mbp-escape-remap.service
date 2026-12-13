@@ -1,0 +1,12 @@
+[Unit]
+Description=MBP: key left of 1 sends a real Escape key code (built-in keyboard)
+# Clones the Apple SPI keyboard through uinput; see /usr/local/sbin/mbp-escape-remap.
+After=systemd-udevd.service systemd-modules-load.service
+Before=display-manager.service
+[Service]
+ExecStartPre=/usr/sbin/modprobe uinput
+ExecStart=/usr/local/sbin/mbp-escape-remap
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
