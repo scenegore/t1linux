@@ -11,6 +11,9 @@
 # disable-while-typing), changing only:
 #     KEY_GRAVE (left of 1)          -> KEY_ESC
 #     KEY_102ND (ISO key, by LShift) -> KEY_GRAVE   (MBP_ESCAPE_NO_LSGT=1 to skip)
+#     Fn + KEY_GRAVE                 -> KEY_GRAVE   (so ` and ~ stay reachable on
+#                                       ANSI boards; MBP_ESCAPE_NO_FN_GRAVE=1 to skip)
+# A key keeps the code it was pressed with until it is released.
 # LED changes (Caps Lock) written to the clone are passed back to the keyboard.
 # Python standard library only. Turn off the XKB option when this runs, or the
 # moved ` key is turned into Escape a second time.
@@ -18,7 +21,8 @@ import errno, fcntl, os, select, signal, struct, sys, time
 
 NAME = os.environ.get("MBP_ESCAPE_DEVICE", "Apple SPI Keyboard")
 EV_SYN, EV_KEY, EV_MSC, EV_LED = 0x00, 0x01, 0x04, 0x11
-KEY_ESC, KEY_GRAVE, KEY_102ND = 1, 41, 86
+KEY_ESC, KEY_GRAVE, KEY_102ND, KEY_FN = 1, 41, 86, 464
+FN_GRAVE = os.environ.get("MBP_ESCAPE_NO_FN_GRAVE") != "1"
 REMAP = {KEY_GRAVE: KEY_ESC}
 if os.environ.get("MBP_ESCAPE_NO_LSGT") != "1":
     REMAP[KEY_102ND] = KEY_GRAVE
@@ -31,6 +35,7 @@ def _ioc(d, t, nr, size):
 def eviocgbit(ev, size): return _ioc(2, "E", 0x20 + ev, size)
 EVIOCGRAB = _ioc(1, "E", 0x90, 4)
 EVIOCGID = _ioc(2, "E", 0x02, 8)
+def eviocgkey(size): return _ioc(2, "E", 0x18, size)
 UI_DEV_CREATE = _ioc(0, "U", 1, 0)
 UI_DEV_DESTROY = _ioc(0, "U", 2, 0)
 UI_DEV_SETUP = _ioc(1, "U", 3, 92)      # struct uinput_setup
@@ -59,6 +64,11 @@ def bits(fd, ev, maxcode):
     fcntl.ioctl(fd, eviocgbit(ev, len(buf)), buf)
     return [i for i in range(maxcode + 1) if buf[i // 8] >> (i % 8) & 1]
 
+def keys_down(fd):
+    buf = bytearray((KEY_MAX + 8) // 8)
+    fcntl.ioctl(fd, eviocgkey(len(buf)), buf)
+    return buf
+
 def make_clone(src):
     ids = bytearray(8)
     fcntl.ioctl(src, EVIOCGID, ids)
@@ -80,16 +90,29 @@ def make_clone(src):
 
 def run(path):
     src = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-    ui = make_clone(src)
-    time.sleep(0.3)        # let udev/libinput see the clone before keys move
+    # Grab only while no key is down: a key pressed before the grab and
+    # released after it would stay pressed forever in libinput's view of the
+    # real keyboard (that key then types nothing, and disable-while-typing
+    # keeps the touchpad off). Grab before creating the clone, so there is no
+    # window where keys reach libinput through the real node; events that
+    # arrive while the clone settles wait in the evdev buffer.
+    for _ in range(100):
+        if not any(keys_down(src)):
+            break
+        time.sleep(0.05)
     try:
         fcntl.ioctl(src, EVIOCGRAB, 1)
     except OSError as e:
         log(f"cannot grab {path}: {e}")
-        os.close(ui); os.close(src)
+        os.close(src)
         return 1
+    ui = make_clone(src)
+    time.sleep(0.3)        # let udev/libinput see the clone before keys move
     log(f"remapping {path} ({NAME}): " +
-        ", ".join(f"{a}->{b}" for a, b in REMAP.items()))
+        ", ".join(f"{a}->{b}" for a, b in REMAP.items()) +
+        (", fn+41->41" if FN_GRAVE else ""))
+    fn_down = False
+    held = {}           # source code -> code sent on press
     poll = select.poll()
     poll.register(src, select.POLLIN)
     poll.register(ui, select.POLLIN)
@@ -104,7 +127,17 @@ def run(path):
                     for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
                         s, us, t, c, v = EVENT.unpack_from(data, off)
                         if t == EV_KEY:
-                            c = REMAP.get(c, c)
+                            if c == KEY_FN:
+                                fn_down = v != 0
+                            if v == 1:
+                                o = (KEY_GRAVE if c == KEY_GRAVE and fn_down and FN_GRAVE
+                                     else REMAP.get(c, c))
+                                held[c] = o
+                            elif v == 2:
+                                o = held.get(c, REMAP.get(c, c))
+                            else:
+                                o = held.pop(c, REMAP.get(c, c))
+                            c = o
                         out += EVENT.pack(s, us, t, c, v)
                     os.write(ui, out)
                 else:   # LED state set by the compositor on the clone
