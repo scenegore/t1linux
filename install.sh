@@ -76,6 +76,7 @@ for f in "$here"/files/udev/*.rules; do
 done
 for f in "$here"/files/modprobe.d/*.conf; do
     case $(basename "$f") in t1bridge.conf) continue ;; esac      # installed with t1bridge
+    case $(basename "$f") in applespi-iso.conf) [ "${MBP_ISO:-0}" = 1 ] || continue ;; esac  # ISO keyboards only
     run install -D -m 0644 "$f" /etc/modprobe.d/$(basename "$f")
 done
 for f in "$here"/files/modules-load.d/*.conf; do run install -D -m 0644 "$f" /etc/modules-load.d/$(basename "$f"); done

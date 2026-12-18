@@ -111,8 +111,13 @@ the input (playback continues).
 
 ## 6. Keyboard layout
 
-ISO keyboards: `files/modprobe.d/applespi-iso.conf` (`iso_layout=1`) is installed by
-`install.sh`. Remove it on ANSI keyboards.
+ISO keyboards: run `install.sh` with `MBP_ISO=1` to install
+`files/modprobe.d/applespi-iso.conf` (`iso_layout=1`). Leave it out on ANSI keyboards:
+there it swaps the key left of 1 with the (missing) ISO key. After changing it, run
+`sudo dracut --regenerate-all -f`, since the option is also copied into the initramfs.
+
+`mbp-escape-remap` makes the key left of 1 send Escape. Fn + that key still sends `
+(and Fn + Shift sends ~). On ISO boards the ISO key next to Left Shift becomes `.
 
 ## Verify
 
