@@ -42,6 +42,11 @@
       <summary>Show the playing song in the empty area</summary>
       <description>Title, artist and media buttons of the active MPRIS player.</description>
     </key>
+    <key name="charger-flash" type="b">
+      <default>true</default>
+      <summary>Flash the charge level when the charger is plugged in</summary>
+      <description>Battery icon and percentage in the empty area for 3 seconds; wakes a dimmed Touch Bar.</description>
+    </key>
     <key name="button-size" type="s">
       <choices>
         <choice value="compact"/>

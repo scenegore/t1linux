@@ -178,6 +178,12 @@ export default class T1TouchBarPreferences extends ExtensionPreferences {
         });
         settings.bind('now-playing', nowPlaying, 'active', Gio.SettingsBindFlags.DEFAULT);
         general.add(nowPlaying);
+        const chargerFlash = new Adw.SwitchRow({
+            title: 'Charger flash',
+            subtitle: 'Show the charge level for a moment when the charger is plugged in',
+        });
+        settings.bind('charger-flash', chargerFlash, 'active', Gio.SettingsBindFlags.DEFAULT);
+        general.add(chargerFlash);
         general.add(spinRow(settings, 'slider-timeout', 'Slider stays open',
             'Seconds after tapping brightness or volume', 1, 60));
         general.add(spinRow(settings, 'expanded-timeout', 'Expanded strip stays open',

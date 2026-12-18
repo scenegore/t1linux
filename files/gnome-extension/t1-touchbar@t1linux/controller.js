@@ -29,6 +29,7 @@ import {IconResolver} from './icons.js';
 import {applyKeyboard} from './keyboard.js';
 import {NotificationWatcher} from './notifications.js';
 import {NowPlaying} from './nowplaying.js';
+import {ChargerFlash} from './charger.js';
 import {Presence} from './presence.js';
 import {SceneLink} from './link.js';
 import {SystemControls} from './system.js';
@@ -139,6 +140,7 @@ export class Controller {
         this._icons = new IconResolver();
         this._system = new SystemControls(() => this._queueRender());
         this._nowPlaying = new NowPlaying(() => this._queueRender());
+        this._charger = new ChargerFlash(() => this._queueRender());
         this._notifications = new NotificationWatcher(() => this._queueRender());
         this._notifications.available = () =>
             !!this._hello && this._settings.get_string('notification-style') !== 'off';
@@ -156,6 +158,7 @@ export class Controller {
         this._fingerprint.start();
         this._presence.start();
         this._nowPlaying.start();
+        this._charger.start();
         this._notifications.start();
         this._link.start();
     }
@@ -173,6 +176,7 @@ export class Controller {
         }
         this._system.destroy();
         this._nowPlaying.stop();
+        this._charger.stop();
         this._notifications.stop();
         this._fkeys.destroy();
         this._presence.stop();
@@ -502,7 +506,9 @@ export class Controller {
             items = this._functionKeys(current && style === 'banner' ? current : null);
         else
             items = this._collapsed(style);
-        const wake = this._notifications.wakePending && style !== 'off';
+        const chargerWake = this._charger.wakePending && this._chargerFlash();
+        this._charger.wakePending = false;
+        const wake = (this._notifications.wakePending && style !== 'off') || chargerWake;
         this._notifications.wakePending = false;
         const message = {
             type: 'scene', items, theme: this._themeNow().wire,
@@ -533,6 +539,8 @@ export class Controller {
         const current = this._notifications.current;
         if (current && notificationStyle === 'banner')
             return this._banner(current, start, end, 'notif');
+        if (this._chargerFlash())
+            return this._chargerItems(start, end);
         const items = [];
         let x = start;
         if (notificationStyle === 'badge') {
@@ -572,6 +580,34 @@ export class Controller {
             items.push({id: `np-${name}`, x, width: MEDIA_BUTTON, ...this._look(name), ...joinFor(index, buttons.length)});
             x += MEDIA_BUTTON + DIVIDER;
         });
+        return items;
+    }
+
+    _chargerFlash() {
+        return this._charger.flash && this._settings.get_boolean('charger-flash');
+    }
+
+    // [🔋  Charging · 73 %]  (or "Charged · 100 %")
+    _chargerItems(start, end) {
+        const {percent, state, iconName} = this._charger.flash;
+        const items = [];
+        const text = this._text(`${state === 4 ? 'Charged' : 'Charging'}  ·  ${percent} %`,
+            {size: TEXT_SIZE + 2, weight: 'bold'});
+        const iconWidth = 48;
+        const width = Math.min(end - start, (text?.width ?? 0) + iconWidth + 44);
+        items.push({id: 'charger', x: start, width, kind: 'label'});
+        let x = start + 14;
+        const look = this._icons.resolve({icon: iconName}, ICON_SIZE);
+        const tile = look?.path
+            ? this._tiles.icon(look.path, ICON_SIZE, look.symbolic ? this._themeNow().accent : null)
+            : null;
+        if (tile)
+            items.push({id: 'charger-icon', x, width: iconWidth, kind: 'label', style: 'none', tile});
+        else if (look?.symbol)
+            items.push({id: 'charger-icon', x, width: iconWidth, kind: 'label', style: 'none', symbol: look.symbol});
+        x += iconWidth + 8;
+        if (text)
+            items.push({id: 'charger-text', x, width: text.width, kind: 'label', style: 'none', tile: text.key});
         return items;
     }
 
