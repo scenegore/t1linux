@@ -1,0 +1,14 @@
+[Unit]
+Description=MBP: keep the screen on while on the charger, normal idle blank on battery
+Documentation=https://github.com/scenegore/t1linux
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/sbin/mbp-ac-idle
+ExecStopPost=/usr/local/sbin/mbp-ac-idle restore
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

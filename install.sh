@@ -112,6 +112,7 @@ units="$units mbp-camera.service"   # T1 camera usable in normal apps (decodes H
 systemctl cat t1-touchbar-hw.service >/dev/null 2>&1 && units="$units mbp-t1-sleep.service"
 run systemctl enable $units
 run systemctl --global enable mbp-audio-jackfix.service   # mic after headset plug/unplug while recording
+run systemctl --global enable mbp-ac-idle.service        # no screen dim/blank on the charger (desk with monitors)
 run udevadm control --reload
 run dracut -f /boot/initramfs-$kver.img "$kver"
 
