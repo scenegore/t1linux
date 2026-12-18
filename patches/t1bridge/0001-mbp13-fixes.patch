@@ -7910,3 +7910,1324 @@
  		failure = T1_TOUCHBAR_IO_ERROR_DISCOVERY;
  	}
  	if (closedir(directory) != 0) {
+--- a/crates/t1-bridge/src/match_workflow.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-bridge/src/match_workflow.rs	2026-12-18 15:39:20.698326703 +0100
+@@ -6,7 +6,7 @@
+ };
+ use crate::control::BiometricTransport;
+ use crate::mesa::{
+-    IDENTITY_V1_SIZE, Identity, IdentityIdentifier, MesaError, ServiceStatusEvent,
++    IDENTITY_V1_SIZE, Identity, IdentityIdentifier, MesaError, MesaMessage, ServiceStatusEvent,
+     evaluate_matched_identity, parse_identity, parse_mesa_message,
+ };
+ use crate::policy::BiometricUserId;
+@@ -50,6 +50,11 @@
+     ///
+     /// Returns a redaction-safe caller-owned delivery failure.
+     fn next_event(&mut self) -> Result<MatchEvent, Self::Error>;
++
++    /// Downstream: sees each parsed Mesa message that is not the final
++    /// match result (finger and image-quality status), for cosmetic
++    /// feedback only. It cannot influence the outcome.
++    fn observe(&mut self, _message: &MesaMessage) {}
+ }
+ 
+ /// Terminal result of one successfully cleaned-up match operation.
+@@ -293,6 +298,7 @@
+                         None => IdentityMatchOutcome::NoMatch,
+                     });
+                 }
++                events.observe(&message);
+             }
+         }
+     }
+--- a/crates/t1-daemons/src/auth_feedback.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-daemons/src/auth_feedback.rs	2026-12-18 15:38:39.387578096 +0100
+@@ -43,6 +43,50 @@
+     }
+ }
+ 
++/// Downstream: pam_fprintd's default number of tries per conversation.
++pub const PAM_MAX_TRIES: u32 = 3;
++/// Misses further apart than this belong to different attempts.
++const STREAK_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
++
++/// Downstream: counts consecutive confirmed no-matches so the last one PAM
++/// allows can say "Password Required" instead of "Try Again". Cosmetic only.
++pub struct NoMatchStreak(std::sync::Mutex<Option<(u32, std::time::Instant)>>);
++
++impl NoMatchStreak {
++    #[must_use]
++    pub const fn new() -> Self {
++        Self(std::sync::Mutex::new(None))
++    }
++
++    /// Records one outcome and returns the current streak length.
++    pub fn note(&self, missed: bool) -> u32 {
++        self.note_at(missed, std::time::Instant::now())
++    }
++
++    fn note_at(&self, missed: bool, now: std::time::Instant) -> u32 {
++        let mut streak = self
++            .0
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if !missed {
++            *streak = None;
++            return 0;
++        }
++        let count = match *streak {
++            Some((count, last)) if now.saturating_duration_since(last) < STREAK_WINDOW => count + 1,
++            _ => 1,
++        };
++        *streak = Some((count, now));
++        count
++    }
++}
++
++impl Default for NoMatchStreak {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
+ /// Selects the distinct initial overlay state for one broker purpose.
+ #[must_use]
+ pub const fn initial_overlay_state(purpose: Purpose) -> OverlayState {
+@@ -196,6 +240,21 @@
+     }
+ 
+     #[test]
++    fn no_match_streak_counts_close_misses_and_resets_on_match_or_gap() {
++        let streak = NoMatchStreak::new();
++        let start = std::time::Instant::now();
++        assert_eq!(streak.note_at(true, start), 1);
++        assert_eq!(streak.note_at(true, start + std::time::Duration::from_secs(5)), 2);
++        assert_eq!(streak.note_at(true, start + std::time::Duration::from_secs(9)), PAM_MAX_TRIES);
++        assert_eq!(streak.note_at(false, start + std::time::Duration::from_secs(10)), 0);
++        assert_eq!(streak.note_at(true, start + std::time::Duration::from_secs(11)), 1);
++        assert_eq!(
++            streak.note_at(true, start + std::time::Duration::from_secs(11) + STREAK_WINDOW),
++            1
++        );
++    }
++
++    #[test]
+     fn approval_uses_its_distinct_initial_state() {
+         assert_eq!(
+             initial_overlay_state(Purpose::Authenticate),
+--- a/crates/t1-daemons/src/auth_lifecycle.rs	2026-12-12 01:31:14.445826612 +0100
++++ b/crates/t1-daemons/src/auth_lifecycle.rs	2026-12-18 15:33:09.228354485 +0100
+@@ -156,9 +156,13 @@
+     // successful operation the relay is left stopped; the next operation
+     // starts it on demand through the health path above, so each
+     // authentication costs one load and a wake without one costs none.
+-    // Failure paths keep the blocking, verified restart.
++    // A failed or cancelled operation after a clean stop leaves it stopped
++    // as well: restarting there spent a load and ~1.2 s before the result
++    // reached PAM, and the next attempt starts the relay on demand anyway.
++    // Only a failed stop (relay state unknown) keeps the verified restart.
+     let primary = match primary {
+         Ok(Ok(success)) => return Ok(success),
++        Ok(Err(error @ AuthenticationLifecycleError::Operation(_))) => return Err(error),
+         other => other,
+     };
+     let recovery = catch_unwind(AssertUnwindSafe(|| runtime.start_relay()));
+@@ -237,13 +241,13 @@
+     }
+ 
+     #[test]
+-    fn failure_keeps_blocking_relay_restart() {
++    fn operation_failure_leaves_the_relay_stopped() {
+         let mut runtime = FakeRuntime::healthy();
+         let result = with_authentication_relay_handoff(&mut runtime, |_| {
+             Err::<(), _>(OperationFailure)
+         });
+         assert!(matches!(result, Err(AuthenticationLifecycleError::Operation(_))));
+-        assert_eq!(runtime.calls, ["relay-health", "relay-stop", "relay-start"]);
++        assert_eq!(runtime.calls, ["relay-health", "relay-stop"]);
+     }
+ 
+     #[test]
+@@ -327,11 +331,12 @@
+     }
+ 
+     #[test]
+-    fn restart_failure_overrides_a_primary_failure_and_success_never_restarts() {
++    fn restart_failure_overrides_a_failed_stop_and_success_never_restarts() {
+         let mut runtime = FakeRuntime::healthy();
++        runtime.stop = Err(RuntimeFailure::Stop);
+         runtime.restart = Err(RuntimeFailure::Restart);
+         assert!(matches!(
+-            with_authentication_relay_handoff(&mut runtime, |_| Err::<(), _>(OperationFailure)),
++            with_authentication_relay_handoff(&mut runtime, |_| Ok::<_, OperationFailure>(())),
+             Err(AuthenticationLifecycleError::Runtime {
+                 stage: AuthenticationLifecycleStage::RelayRecovery,
+                 ..
+--- a/crates/t1-daemons/src/auth_session.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-daemons/src/auth_session.rs	2026-12-18 15:39:34.379464139 +0100
+@@ -683,6 +683,10 @@
+             Ok(event)
+         }
+     }
++
++    fn observe(&mut self, message: &t1_bridge::mesa::MesaMessage) {
++        self.inner.observe(message);
++    }
+ }
+ 
+ #[cfg(test)]
+--- a/crates/t1-daemons/src/live_standard_fingerprint.rs	2026-12-12 12:16:16.577248876 +0100
++++ b/crates/t1-daemons/src/live_standard_fingerprint.rs	2026-12-19 00:06:13.890568088 +0100
+@@ -16,7 +16,10 @@
+     LiveClientPreparationError, LiveConnectionError, LivePolicyRetryRuntime,
+     PreparedLiveBridgeConnection, bridge_command_native_status, live_biometric_native_status,
+ };
+-use t1_bridge::match_workflow::{IdentityMatchOutcome, MatchOutcome, MatchWorkflowError};
++use t1_bridge::match_workflow::{
++    IdentityMatchOutcome, MatchEvent, MatchEventSource, MatchOutcome, MatchWorkflowError,
++};
++use t1_bridge::mesa::MesaMessage;
+ use t1_bridge::policy::BiometricUserId;
+ use t1_bridge::policy_workflow::PolicyWorkflowError;
+ use t1_bridge::session::SessionError;
+@@ -26,7 +29,7 @@
+     with_prepared_existing_keybag,
+ };
+ 
+-use crate::auth_feedback::apply_authentication_feedback;
++use crate::auth_feedback::{NoMatchStreak, PAM_MAX_TRIES, apply_authentication_feedback};
+ use crate::auth_lifecycle::{AuthenticationLifecycleError, with_authentication_relay_handoff};
+ use crate::auth_operation::{
+     AuthenticationOperationError, match_prepared_identities, restore_user_after_calibration,
+@@ -76,6 +79,9 @@
+ const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+ const CANCELLATION_POLL: Duration = Duration::from_millis(25);
+ 
++/// Downstream: consecutive misses across this broker's verify requests.
++static NO_MATCH_STREAK: NoMatchStreak = NoMatchStreak::new();
++
+ struct LiveEnvironment {
+     calibration: MachineCalibration,
+     interface: ValidatedNcmInterface,
+@@ -131,6 +137,29 @@
+     enrollment: Option<PreparedStandardEnrollment<'store>>,
+ }
+ 
++/// Downstream: logs the T1's interim match status (message kind, value and
++/// size only; never payload bytes) to learn which ones report a poor read.
++struct MesaStatusLog<'a, Events>(&'a mut Events);
++
++impl<Events: MatchEventSource> MatchEventSource for MesaStatusLog<'_, Events> {
++    type Error = Events::Error;
++
++    fn next_event(&mut self) -> Result<MatchEvent, Self::Error> {
++        self.0.next_event()
++    }
++
++    fn observe(&mut self, message: &MesaMessage) {
++        eprintln!(
++            "t1bridge mesa-status: status={:#010x} type={} in={:#x} len={}",
++            message.status,
++            message.message_type,
++            message.in_value,
++            message.payload.len()
++        );
++        self.0.observe(message);
++    }
++}
++
+ struct OverlayTeardown<'session>(&'session RefCell<Option<OverlaySession>>);
+ 
+ impl Drop for OverlayTeardown<'_> {
+@@ -506,7 +535,21 @@
+         OverlayState::Authenticate,
+     ));
+     let _teardown = OverlayTeardown(&overlay);
+-    let outcome = run_live_match(active, &pair_store)?;
++    let outcome = match run_live_match(active, &pair_store) {
++        Ok(outcome) => outcome,
++        Err(error) => {
++            // Downstream: say why Touch ID stopped (redaction-safe kind only)
++            // and, unless the user cancelled, point at the password.
++            eprintln!("t1bridge standard fingerprint: match failed: {error:?}");
++            if error != LiveStandardFailure::Cancelled
++                && !active.is_cancelled()
++                && let Some(session) = overlay.borrow_mut().take()
++            {
++                session.password_detached();
++            }
++            return Err(error);
++        }
++    };
+     let outcome = match requested {
+         Some(identity) => {
+             evaluate_verify(&catalog, identity, outcome).map_err(|_| LiveStandardFailure::Error)?
+@@ -514,6 +557,26 @@
+         None => evaluate_identify(&catalog, outcome),
+     };
+     let mut overlay = overlay.borrow_mut();
++    // Downstream: a match is answered at once; the Touch Bar's unlock
++    // animation keeps playing from a detached overlay record.
++    let matched = standard_match(outcome);
++    if matched == MatchOutcome::Matched {
++        NO_MATCH_STREAK.note(false);
++        if let Some(session) = overlay.take() {
++            session.success_detached();
++        }
++        return Ok(outcome);
++    }
++    // Downstream: pam_fprintd stops after its third failed try (its default
++    // max-tries), so the third miss in a row shows the password instead of
++    // another retry prompt.
++    if matched == MatchOutcome::NoMatch && NO_MATCH_STREAK.note(true) >= PAM_MAX_TRIES {
++        NO_MATCH_STREAK.note(false);
++        if let Some(session) = overlay.take() {
++            session.password_detached();
++        }
++        return Ok(outcome);
++    }
+     let _: Result<MatchOutcome, Infallible> =
+         apply_authentication_feedback(Ok(standard_match(outcome)), overlay.as_mut());
+     Ok(outcome)
+@@ -647,6 +710,7 @@
+         return Ok(LiveMatchPass::Restored);
+     }
+ 
++    let mut events = MesaStatusLog(&mut events);
+     let outcome = match_prepared_identities(
+         &mut transport,
+         &mut events,
+--- a/crates/t1-daemons/src/overlay.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-daemons/src/overlay.rs	2026-12-18 15:38:13.376386747 +0100
+@@ -15,6 +15,10 @@
+ pub const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
+ pub const RETRY_FEEDBACK: Duration = Duration::from_millis(550);
+ pub const SUCCESS_FEEDBACK: Duration = Duration::from_millis(450);
++/// Downstream: how long a detached success record stays for the Touch Bar.
++pub const SUCCESS_LINGER: Duration = Duration::from_millis(900);
++/// Downstream: how long "Password Required" stays on the Touch Bar.
++pub const PASSWORD_LINGER: Duration = Duration::from_millis(3_000);
+ 
+ const O_NOFOLLOW: i32 = 0o4_00000;
+ const STATE_FILE_MODE: u32 = 0o644;
+@@ -32,6 +36,10 @@
+     Approve,
+     Retry,
+     Success,
++    /// Downstream: Touch ID gave up; the password is needed.
++    Password,
++    /// Downstream: the sensor read was poor; move the finger slightly.
++    Adjust,
+ }
+ 
+ impl OverlayState {
+@@ -43,6 +51,8 @@
+             Self::Approve => "approve",
+             Self::Retry => "retry",
+             Self::Success => "success",
++            Self::Password => "password",
++            Self::Adjust => "adjust",
+         }
+     }
+ 
+@@ -54,6 +64,8 @@
+             "approve" => Some(Self::Approve),
+             "retry" => Some(Self::Retry),
+             "success" => Some(Self::Success),
++            "password" => Some(Self::Password),
++            "adjust" => Some(Self::Adjust),
+             _ => None,
+         }
+     }
+@@ -206,6 +218,49 @@
+     /// The prompt remains until the durable biometric operation completes.
+     pub const fn complete(&self) {}
+ 
++    /// Downstream: shows success and hands the state file's removal to a
++    /// short-lived thread, so the caller (PAM) gets its answer at once while
++    /// the Touch Bar still plays the unlock animation.
++    pub fn success_detached(self) {
++        self.show_detached(OverlayState::Success, SUCCESS_LINGER);
++    }
++
++    /// Downstream: shows that only the password is left, without delaying
++    /// the caller.
++    pub fn password_detached(self) {
++        self.show_detached(OverlayState::Password, PASSWORD_LINGER);
++    }
++
++    /// Publishes a final `state` and removes it after `linger` from a
++    /// detached thread. The delayed removal only deletes this exact record,
++    /// never a newer prompt.
++    fn show_detached(mut self, state: OverlayState, linger: Duration) {
++        self.safe_update(state, None);
++        if !self.active {
++            return;
++        }
++        self.active = false;
++        let path = self.state_path.clone();
++        let expected = format!(
++            "{{\"version\":1,\"pid\":{},\"state\":\"{}\"}}\n",
++            self.pid,
++            state.as_str()
++        );
++        let spawned = std::thread::Builder::new()
++            .name("overlay-linger".into())
++            .spawn({
++                let path = path.clone();
++                let expected = expected.clone();
++                move || {
++                    std::thread::sleep(linger);
++                    remove_if_unchanged(&path, &expected);
++                }
++            });
++        if spawned.is_err() {
++            remove_if_unchanged(&path, &expected);
++        }
++    }
++
+     pub fn pause_for_retry_feedback() {
+         std::thread::sleep(RETRY_FEEDBACK);
+     }
+@@ -286,6 +341,14 @@
+     progress: Option<u8>,
+ }
+ 
++fn remove_if_unchanged(path: &Path, expected: &str) {
++    if fs::read_to_string(path).is_ok_and(|current| current == expected)
++        && fs::remove_file(path).is_ok()
++    {
++        let _ = sync_parent_directory(path);
++    }
++}
++
+ fn process_is_live(pid: u32) -> bool {
+     pid != 0 && Path::new("/proc").join(pid.to_string()).exists()
+ }
+@@ -671,6 +734,27 @@
+     }
+ 
+     #[test]
++    fn detached_success_lingers_then_removes_only_its_own_record() {
++        let directory = TestDirectory::new();
++        let path = directory.state_path();
++        let mut session = OverlaySession::new(&path, OverlayState::Authenticate);
++        session.start().expect("start overlay");
++        session.success_detached();
++        assert_eq!(read_state(&path).state, OverlayState::Success);
++        std::thread::sleep(SUCCESS_LINGER + Duration::from_millis(300));
++        assert!(!path.exists());
++
++        let mut session = OverlaySession::new(&path, OverlayState::Authenticate);
++        session.start().expect("start overlay");
++        session.success_detached();
++        let mut newer = OverlaySession::new(&path, OverlayState::Authenticate);
++        newer.start().expect("newer prompt replaces the lingering success");
++        std::thread::sleep(SUCCESS_LINGER + Duration::from_millis(300));
++        assert_eq!(read_state(&path).state, OverlayState::Authenticate);
++        newer.restore().expect("restore overlay");
++    }
++
++    #[test]
+     fn approval_uses_distinct_initial_state() {
+         let directory = TestDirectory::new();
+         let path = directory.state_path();
+--- a/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-07 21:05:26.007528796 +0100
++++ b/crates/t1-touchbar/src/builtin_renderer.rs	2026-12-18 15:37:39.888691733 +0100
+@@ -55,6 +55,8 @@
+ const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(250);
+ /// Downstream: Touch ID prompt motion runs at 30 fps to bound its cost.
+ const OVERLAY_FRAME: Duration = Duration::from_millis(33);
++/// Downstream: shortest time the unlock badge stays before fading out.
++const UNLOCK_HOLD: Duration = Duration::from_millis(850);
+ const ENROLLMENT_PROGRESS_DURATION: Duration = Duration::from_millis(220);
+ 
+ /// Static, redaction-safe failure from one hardware-service connection.
+@@ -483,6 +485,7 @@
+     /// began) and the last motion frame, for a 30 fps cap.
+     overlay_shown_at: Duration,
+     overlay_state_at: Duration,
++    overlay_clear_pending: bool,
+     overlay_frame_at: Duration,
+     enrollment_progress: Option<u8>,
+     enrollment_progress_start: u16,
+@@ -554,6 +557,7 @@
+             overlay_last_update: Duration::ZERO,
+             overlay_shown_at: Duration::ZERO,
+             overlay_state_at: Duration::ZERO,
++            overlay_clear_pending: false,
+             overlay_frame_at: Duration::ZERO,
+             enrollment_progress: None,
+             enrollment_progress_start: 0,
+@@ -693,6 +697,7 @@
+             || !self.input.is_idle()
+             || self.overlay_opacity != self.overlay_target_opacity
+             || self.overlay_moving()
++            || self.overlay_clear_pending
+             || self.enrollment_progress_visual != self.enrollment_progress_target
+             || self.now < self.hot_until;
+         if busy {
+@@ -1171,6 +1176,16 @@
+     }
+ 
+     fn set_overlay(&mut self, state: Option<OverlayState>, progress: Option<u8>) {
++        // Downstream: the unlock animation always plays to its end, even when
++        // the broker clears its record sooner; `advance` applies the clear.
++        if state.is_none()
++            && self.overlay_state == Some(OverlayState::Success)
++            && self.now.saturating_sub(self.overlay_state_at) < UNLOCK_HOLD
++        {
++            self.overlay_clear_pending = true;
++            return;
++        }
++        self.overlay_clear_pending = false;
+         if self.overlay_state == state && self.enrollment_progress == progress {
+             return;
+         }
+@@ -1223,6 +1238,11 @@
+             self.idle.note_activity(now);
+         }
+         self.update_idle_level();
++        if self.overlay_clear_pending
++            && now.saturating_sub(self.overlay_state_at) >= UNLOCK_HOLD
++        {
++            self.set_overlay(None, None);
++        }
+         self.advance_overlay_fade(now);
+         if self.overlay_moving() && now.saturating_sub(self.overlay_frame_at) >= OVERLAY_FRAME {
+             self.overlay_frame_at = now;
+@@ -2215,11 +2235,15 @@
+         session.render().expect("render success overlay");
+         assert_ne!(session.frame.as_mut_slice(), enrollment);
+ 
++        // An early clear waits for the unlock animation to finish.
+         session.dirty = false;
+         session.now = OVERLAY_FADE_DURATION;
+         session.set_overlay(None, None);
+-        assert!(session.dirty);
+-        session.advance_overlay_fade(OVERLAY_FADE_DURATION.saturating_mul(2));
++        assert!(!session.dirty && session.overlay_clear_pending);
++        session.now = UNLOCK_HOLD;
++        session.set_overlay(None, None);
++        assert!(session.dirty && !session.overlay_clear_pending);
++        session.advance_overlay_fade(UNLOCK_HOLD + OVERLAY_FADE_DURATION);
+         session.render().expect("remove cosmetic overlay");
+         assert_eq!(session.frame.as_mut_slice(), stock);
+     }
+--- a/crates/t1-touchbar/src/overlay_labels.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar/src/overlay_labels.rs	2026-12-18 15:36:07.633363432 +0100
+@@ -1336,3 +1336,446 @@
+     height: 19,
+     pixels: SUCCESS_PIXELS,
+ };
++// "Password Required"
++const PASSWORD_PIXELS: &[u8] = &[
++    255, 255, 255, 255, 255, 255, 253, 230, 195, 104, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 253, 232, 199, 113, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 107, 235, 234, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 211, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 222, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 240, 255, 255, 239, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 255, 255, 232, 120, 120, 120, 126, 159,
++    239, 255, 255, 208, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 255, 255, 232, 120, 120, 120, 125, 155, 234, 255, 255, 222, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 108, 235, 234, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 21, 208, 255, 255,
++    101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212,
++    0, 0, 0, 0, 0, 15, 195, 255, 255, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 59, 255, 255, 187, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0,
++    0, 0, 43, 255, 255, 199, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 1, 238, 255, 230, 0, 0, 0, 0, 0, 14, 116,
++    197, 240, 246, 217, 167, 60, 0, 0, 0, 0, 0, 0, 1, 93, 187, 234, 250, 231, 172, 60, 0, 0, 0, 0, 0, 0, 1, 93, 187, 234,
++    250, 231, 172, 60, 0, 0, 0, 36, 255, 255, 203, 0, 0, 0, 0, 0, 189, 255, 255, 79, 0, 0, 0, 0, 69, 255, 255, 175, 0, 0,
++    0, 0, 63, 172, 222, 247, 223, 172, 63, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 2, 120, 221, 253, 128, 0, 0, 0, 4, 95, 196,
++    237, 243, 198, 80, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 232,
++    255, 235, 0, 0, 0, 0, 0, 52, 164, 219, 248, 234, 180, 80, 0, 0, 0, 0, 0, 0, 0, 5, 100, 200, 240, 241, 188, 59, 0, 192,
++    255, 255, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255,
++    255, 212, 2, 120, 221, 253, 128, 0, 0, 0, 52, 164, 219, 248, 234, 180, 80, 0, 0, 0, 0, 0, 0, 0, 0, 4, 95, 196, 237, 243,
++    198, 80, 0, 212, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 218, 255, 249, 0, 0, 0, 0, 44, 223, 255, 255, 255, 255, 255,
++    255, 255, 119, 0, 0, 0, 0, 8, 185, 255, 255, 255, 255, 255, 255, 255, 110, 0, 0, 0, 0, 8, 185, 255, 255, 255, 255, 255, 255, 255,
++    110, 0, 0, 0, 219, 255, 252, 15, 0, 0, 0, 6, 246, 255, 255, 142, 0, 0, 0, 0, 133, 255, 255, 102, 0, 0, 2, 142, 255, 255,
++    255, 255, 255, 255, 255, 142, 2, 0, 0, 0, 0, 0, 255, 255, 212, 141, 255, 255, 255, 128, 0, 0, 11, 183, 255, 255, 255, 255, 255, 255,
++    101, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 219, 255, 248, 0, 0,
++    0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 172, 8, 0, 0, 0, 0, 13, 187, 255, 255, 255, 255, 255, 250, 69, 192, 255, 255, 0, 0,
++    0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 141, 255,
++    255, 255, 128, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 172, 8, 0, 0, 0, 0, 0, 11, 183, 255, 255, 255, 255, 255, 255, 101, 212,
++    255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 1, 239, 255, 229, 0, 0, 0, 13, 226, 255, 255, 227, 144, 127, 174, 254, 255, 254, 56,
++    0, 0, 0, 135, 255, 255, 245, 160, 128, 164, 250, 255, 252, 46, 0, 0, 0, 135, 255, 255, 245, 160, 128, 164, 250, 255, 252, 46, 0, 0,
++    146, 255, 255, 76, 0, 0, 0, 61, 255, 255, 255, 205, 0, 0, 0, 0, 197, 255, 255, 30, 0, 0, 126, 255, 255, 250, 165, 129, 166, 250,
++    255, 255, 125, 0, 0, 0, 0, 0, 255, 255, 240, 250, 221, 140, 126, 72, 0, 0, 159, 255, 255, 249, 164, 129, 164, 248, 246, 236, 255, 255,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 7, 245, 255, 224, 0, 0, 0, 117, 255, 255,
++    248, 165, 128, 154, 239, 255, 255, 158, 0, 0, 0, 0, 164, 255, 255, 249, 164, 129, 164, 248, 229, 219, 255, 255, 0, 0, 0, 0, 0, 255,
++    255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 240, 250, 221, 140, 126, 72, 0,
++    117, 255, 255, 248, 165, 128, 154, 239, 255, 255, 158, 0, 0, 0, 0, 0, 159, 255, 255, 249, 164, 129, 164, 248, 246, 236, 255, 255, 255, 255,
++    212, 0, 0, 0, 0, 0, 0, 64, 255, 255, 186, 0, 0, 0, 85, 246, 255, 186, 14, 0, 0, 0, 109, 255, 255, 155, 0, 0, 0, 226,
++    255, 252, 44, 0, 0, 0, 67, 254, 253, 126, 0, 0, 0, 226, 255, 252, 44, 0, 0, 0, 67, 254, 253, 126, 0, 0, 73, 255, 255, 140,
++    0, 0, 0, 125, 255, 246, 255, 253, 15, 0, 0, 10, 250, 255, 212, 0, 0, 34, 249, 255, 242, 50, 0, 0, 0, 53, 243, 255, 249, 34,
++    0, 0, 0, 0, 255, 255, 255, 177, 7, 0, 0, 0, 0, 52, 255, 255, 240, 47, 0, 0, 0, 45, 238, 255, 255, 255, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 100, 255, 255, 167, 0, 0, 31, 246, 255, 229, 41, 0, 0, 0,
++    25, 218, 255, 255, 51, 0, 0, 56, 255, 255, 240, 47, 0, 0, 0, 45, 238, 255, 255, 255, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0,
++    0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 255, 177, 7, 0, 0, 0, 31, 246, 255, 229, 41,
++    0, 0, 0, 25, 218, 255, 255, 51, 0, 0, 0, 52, 255, 255, 240, 47, 0, 0, 0, 45, 238, 255, 255, 255, 255, 255, 212, 0, 0, 0,
++    0, 0, 24, 212, 255, 255, 99, 0, 0, 0, 0, 6, 62, 23, 0, 0, 0, 0, 14, 255, 255, 195, 0, 0, 0, 243, 255, 226, 0, 0,
++    0, 0, 0, 54, 15, 0, 0, 0, 0, 243, 255, 226, 0, 0, 0, 0, 0, 54, 15, 0, 0, 0, 9, 247, 255, 205, 0, 0, 0, 190,
++    255, 140, 248, 255, 75, 0, 0, 70, 255, 255, 139, 0, 0, 127, 255, 255, 118, 0, 0, 0, 0, 0, 122, 255, 255, 126, 0, 0, 0, 0,
++    255, 255, 252, 25, 0, 0, 0, 0, 0, 141, 255, 255, 114, 0, 0, 0, 0, 0, 110, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 255, 255, 212, 0, 0, 0, 5, 32, 119, 247, 255, 255, 67, 0, 0, 123, 255, 255, 83, 0, 0, 0, 0, 0, 74, 255, 255,
++    148, 0, 0, 144, 255, 255, 114, 0, 0, 0, 0, 0, 110, 255, 255, 255, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 252, 25, 0, 0, 0, 0, 123, 255, 255, 83, 0, 0, 0, 0, 0,
++    74, 255, 255, 148, 0, 0, 0, 141, 255, 255, 114, 0, 0, 0, 0, 0, 110, 255, 255, 255, 255, 255, 255, 120, 120, 120, 126, 159, 240, 255,
++    255, 207, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 59, 255, 255, 211, 0, 0, 0, 197, 255, 255, 116, 5, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 197, 255, 255, 116, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 184, 255, 253, 15, 0, 6, 246, 255, 75, 196, 255,
++    138, 0, 0, 134, 255, 255, 67, 0, 0, 201, 255, 255, 24, 0, 0, 0, 0, 0, 28, 255, 255, 201, 0, 0, 0, 0, 255, 255, 221, 0,
++    0, 0, 0, 0, 0, 207, 255, 255, 22, 0, 0, 0, 0, 0, 21, 254, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 149, 0, 0, 0, 199, 255, 243, 4, 0, 0, 0, 0, 0, 4, 244, 255, 211, 0, 0, 209,
++    255, 255, 22, 0, 0, 0, 0, 0, 21, 254, 255, 255, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0,
++    0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 221, 0, 0, 0, 0, 0, 199, 255, 243, 4, 0, 0, 0, 0, 0, 4, 244, 255, 211,
++    0, 0, 0, 207, 255, 255, 22, 0, 0, 0, 0, 0, 21, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 211, 33, 0, 0,
++    0, 0, 0, 0, 4, 70, 121, 164, 197, 231, 255, 255, 255, 212, 0, 0, 0, 64, 252, 255, 255, 240, 178, 120, 53, 0, 0, 0, 0, 0,
++    0, 64, 252, 255, 255, 240, 178, 120, 53, 0, 0, 0, 0, 0, 0, 111, 255, 255, 77, 0, 61, 255, 254, 18, 136, 255, 201, 0, 0, 197,
++    255, 244, 6, 0, 0, 231, 255, 231, 0, 0, 0, 0, 0, 0, 0, 233, 255, 230, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 233, 255, 230, 0, 0, 0, 0, 0, 0, 0, 230, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 113, 1, 0, 0, 0, 230, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 237, 0, 0, 234, 255, 230, 0, 0,
++    0, 0, 0, 0, 0, 230, 255, 255, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255,
++    255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 230, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 237, 0, 0, 0, 233,
++    255, 230, 0, 0, 0, 0, 0, 0, 0, 230, 255, 255, 255, 255, 255, 255, 255, 255, 253, 231, 196, 106, 11, 0, 0, 0, 0, 0, 0, 109,
++    230, 255, 255, 255, 255, 254, 204, 255, 255, 212, 0, 0, 0, 0, 65, 203, 255, 255, 255, 255, 255, 220, 75, 0, 0, 0, 0, 0, 65, 203,
++    255, 255, 255, 255, 255, 220, 75, 0, 0, 0, 0, 38, 255, 255, 138, 0, 121, 255, 208, 0, 70, 255, 251, 12, 8, 249, 255, 177, 0, 0,
++    0, 250, 255, 216, 0, 0, 0, 0, 0, 0, 0, 217, 255, 249, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 250, 255, 216,
++    0, 0, 0, 0, 0, 0, 0, 217, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 120, 120, 120, 188, 255, 255,
++    224, 4, 0, 0, 0, 0, 249, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 0, 0, 250, 255, 216, 0, 0, 0, 0, 0, 0,
++    0, 217, 255, 255, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 0, 0, 249, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 0, 0, 0, 250, 255, 216, 0, 0,
++    0, 0, 0, 0, 0, 217, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 255, 255, 248, 153, 91,
++    56, 14, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 34, 98, 158, 223, 255, 255, 255, 80, 0, 0, 0, 0, 0, 0, 34, 98, 158, 223,
++    255, 255, 255, 80, 0, 0, 0, 0, 221, 255, 198, 0, 182, 255, 142, 0, 10, 248, 255, 68, 61, 255, 255, 104, 0, 0, 0, 232, 255, 231,
++    0, 0, 0, 0, 0, 0, 0, 232, 255, 231, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 234, 255, 232, 0, 0, 0, 0,
++    0, 0, 0, 233, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 197, 255, 255, 99, 0, 0,
++    0, 0, 232, 255, 255, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 0, 0, 234, 255, 232, 0, 0, 0, 0, 0, 0, 0, 233, 255, 255,
++    0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212,
++    0, 0, 0, 0, 0, 232, 255, 255, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 0, 0, 0, 234, 255, 232, 0, 0, 0, 0, 0, 0,
++    0, 233, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 215, 255, 251, 47, 0, 0, 0, 0, 6, 255,
++    255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 94, 255, 255, 206, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 94, 255, 255, 206,
++    0, 0, 0, 0, 149, 255, 249, 8, 239, 255, 73, 0, 0, 190, 255, 126, 118, 255, 255, 32, 0, 0, 0, 203, 255, 255, 24, 0, 0, 0,
++    0, 0, 26, 255, 255, 202, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 208, 255, 255, 25, 0, 0, 0, 0, 0, 27, 255,
++    255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 68, 255, 255, 224, 6, 0, 0, 0, 203, 255,
++    249, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 208, 255, 255, 25, 0, 0, 0, 0, 0, 27, 255, 255, 255, 0, 0, 0, 0,
++    0, 252, 255, 225, 0, 0, 0, 0, 0, 17, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0,
++    0, 203, 255, 249, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 208, 255, 255, 25, 0, 0, 0, 0, 0, 27, 255, 255, 255,
++    255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 248, 255, 220, 0, 0, 0, 0, 0, 64, 255, 255, 212, 0, 0,
++    11, 66, 117, 56, 0, 0, 0, 0, 0, 226, 255, 245, 0, 0, 11, 66, 117, 56, 0, 0, 0, 0, 0, 226, 255, 245, 0, 0, 0, 0,
++    76, 255, 255, 96, 255, 249, 11, 0, 0, 121, 255, 181, 172, 255, 215, 0, 0, 0, 0, 130, 255, 255, 117, 0, 0, 0, 0, 0, 120, 255,
++    255, 128, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 144, 255, 255, 118, 0, 0, 0, 0, 0, 121, 255, 255, 255, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 194, 255, 255, 105, 0, 0, 0, 130, 255, 255, 94, 0, 0,
++    0, 0, 0, 7, 74, 19, 0, 0, 0, 141, 255, 255, 118, 0, 0, 0, 0, 0, 121, 255, 255, 255, 0, 0, 0, 0, 0, 232, 255, 253,
++    17, 0, 0, 0, 0, 79, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 130, 255, 255,
++    94, 0, 0, 0, 0, 0, 7, 74, 19, 0, 0, 0, 0, 144, 255, 255, 118, 0, 0, 0, 0, 0, 121, 255, 255, 255, 255, 255, 212, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 229, 255, 250, 45, 0, 0, 0, 24, 212, 255, 255, 212, 0, 0, 59, 255, 255, 204,
++    12, 0, 0, 0, 59, 254, 255, 217, 0, 0, 59, 255, 255, 204, 12, 0, 0, 0, 59, 254, 255, 217, 0, 0, 0, 0, 10, 248, 255, 199,
++    255, 190, 0, 0, 0, 51, 255, 232, 224, 255, 142, 0, 0, 0, 0, 37, 250, 255, 242, 50, 0, 0, 0, 52, 242, 255, 250, 37, 0, 0,
++    0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 56, 255, 255, 242, 52, 0, 0, 0, 51, 242, 255, 255, 255, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 65, 255, 255, 228, 8, 0, 0, 37, 250, 255, 234, 47, 0, 0, 0, 3, 148,
++    255, 255, 140, 0, 0, 53, 255, 255, 242, 52, 0, 0, 0, 51, 242, 255, 255, 255, 0, 0, 0, 0, 0, 184, 255, 255, 152, 1, 0, 0,
++    20, 215, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 37, 250, 255, 234, 47, 0, 0,
++    0, 3, 148, 255, 255, 140, 0, 0, 0, 56, 255, 255, 242, 52, 0, 0, 0, 51, 242, 255, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 153, 255, 255, 245, 159, 127, 157, 239, 221, 255, 255, 212, 0, 0, 2, 206, 255, 255, 228, 146, 129, 169,
++    250, 255, 255, 115, 0, 0, 2, 206, 255, 255, 228, 146, 129, 169, 250, 255, 255, 115, 0, 0, 0, 0, 0, 186, 255, 255, 255, 121, 0, 0,
++    0, 2, 235, 255, 255, 255, 69, 0, 0, 0, 0, 0, 128, 255, 255, 250, 164, 129, 166, 250, 255, 255, 128, 0, 0, 0, 0, 0, 255, 255,
++    212, 0, 0, 0, 0, 0, 0, 0, 166, 255, 255, 250, 166, 129, 164, 249, 216, 229, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 191, 255, 255, 111, 0, 0, 0, 124, 255, 255, 249, 174, 130, 143, 210, 255, 255, 247, 43, 0,
++    0, 0, 161, 255, 255, 250, 166, 129, 164, 249, 228, 229, 255, 255, 0, 0, 0, 0, 0, 91, 255, 255, 255, 199, 134, 146, 232, 201, 255, 255,
++    212, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 124, 255, 255, 249, 174, 130, 143, 210, 255, 255,
++    247, 43, 0, 0, 0, 0, 166, 255, 255, 250, 166, 129, 164, 249, 216, 229, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 22, 220, 255, 255, 255, 255, 255, 245, 57, 255, 255, 212, 0, 0, 0, 39, 227, 255, 255, 255, 255, 255, 255, 255, 159, 2,
++    0, 0, 0, 39, 227, 255, 255, 255, 255, 255, 255, 255, 159, 2, 0, 0, 0, 0, 0, 113, 255, 255, 255, 51, 0, 0, 0, 0, 168, 255,
++    255, 245, 7, 0, 0, 0, 0, 0, 2, 144, 255, 255, 255, 255, 255, 255, 255, 144, 2, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0,
++    0, 0, 0, 0, 13, 191, 255, 255, 255, 255, 255, 245, 53, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212,
++    0, 0, 0, 0, 0, 0, 62, 255, 255, 232, 10, 0, 0, 1, 132, 255, 255, 255, 255, 255, 255, 255, 244, 78, 0, 0, 0, 0, 12, 186,
++    255, 255, 255, 255, 255, 250, 68, 212, 255, 255, 0, 0, 0, 0, 0, 0, 174, 255, 255, 255, 255, 255, 241, 46, 255, 255, 212, 0, 0, 0,
++    212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 1, 132, 255, 255, 255, 255, 255, 255, 255, 244, 78, 0, 0, 0,
++    0, 0, 13, 191, 255, 255, 255, 255, 255, 245, 53, 212, 255, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 15, 138, 218, 248, 238, 175, 44, 0, 255, 255, 212, 0, 0, 0, 0, 16, 128, 205, 242, 249, 226, 169, 70, 0, 0, 0, 0, 0, 0,
++    16, 128, 205, 242, 249, 226, 169, 70, 0, 0, 0, 0, 0, 0, 0, 40, 255, 255, 236, 2, 0, 0, 0, 0, 99, 255, 255, 180, 0, 0,
++    0, 0, 0, 0, 0, 0, 63, 172, 223, 248, 224, 173, 63, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0,
++    0, 6, 104, 202, 241, 241, 182, 48, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0,
++    0, 0, 0, 189, 255, 255, 118, 0, 0, 0, 0, 52, 157, 216, 245, 243, 210, 137, 26, 0, 0, 0, 0, 0, 0, 5, 100, 200, 240, 242,
++    188, 57, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 3, 112, 209, 245, 228, 164, 34, 0, 255, 255, 212, 0, 0, 0, 212, 255, 255, 0,
++    0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 52, 157, 216, 245, 243, 210, 137, 26, 0, 0, 0, 0, 0, 0, 0, 6,
++    104, 202, 241, 241, 182, 48, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212,
++    255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++];
++pub(crate) const PASSWORD: AlphaMask = AlphaMask {
++    width: 236,
++    height: 26,
++    pixels: PASSWORD_PIXELS,
++};
++
++// "Move Finger Slightly"
++const ADJUST_PIXELS: &[u8] = &[
++    255, 255, 255, 255, 137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 194, 255, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0,
++    0, 107, 235, 234, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 84, 170, 223, 246, 239, 213, 145, 49, 0, 0, 0, 0, 0, 0, 255, 255,
++    212, 0, 0, 0, 0, 0, 107, 235, 234, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255,
++    212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 228, 2, 0, 0, 0, 0, 0, 0, 0, 0, 30, 254, 255,
++    255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 240, 255, 255, 239, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 198, 255, 255, 255,
++    255, 255, 255, 255, 253, 145, 2, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 240, 255, 255, 239, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 128,
++    106, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
++    255, 66, 0, 0, 0, 0, 0, 0, 0, 0, 120, 255, 251, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 232, 120, 120, 120, 120, 120, 120, 120, 120, 120, 0, 0, 0, 108, 235, 234,
++    105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 17, 218, 255, 255, 233, 157, 127, 144, 196, 255, 255, 255, 146, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0,
++    0, 0, 108, 235, 234, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 230, 252, 255, 159, 0, 0, 0, 0, 0, 0, 0, 0, 211, 255, 224, 255, 255, 212, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 131, 255, 255, 169, 10, 0, 0, 0, 0, 68,
++    244, 255, 253, 40, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0,
++    0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 195, 255, 242, 9, 0,
++    0, 0, 0, 0, 0, 46, 255, 255, 163, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 215, 255, 245, 13, 0, 0, 0, 0, 0, 0, 122, 255, 255, 109, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 255, 255, 212, 118, 255, 255, 88, 0, 0, 0, 0, 0, 0, 137, 255, 255, 87, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 63, 172, 222, 247, 223, 172, 63, 0, 0, 0, 0, 63, 255, 255, 197, 0, 0, 0, 0, 0, 0, 0, 210, 255, 255, 41, 0, 0, 0,
++    52, 164, 219, 248, 234, 180, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0, 51, 181, 234, 241, 197, 86, 0, 0, 0, 0, 0, 0, 0, 3,
++    94, 198, 239, 241, 189, 60, 0, 200, 255, 255, 0, 0, 0, 0, 0, 0, 52, 164, 219, 248, 234, 180, 80, 0, 0, 0, 0, 0, 0, 255,
++    255, 212, 2, 120, 221, 253, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 247, 255, 223, 0, 0, 0, 0, 0, 0, 0, 20, 76, 76, 39,
++    0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 0, 3, 94, 198, 239, 241, 189, 60, 0, 200, 255, 255, 0,
++    0, 0, 0, 255, 255, 212, 0, 51, 181, 234, 242, 197, 88, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 128, 0, 0, 255, 255,
++    212, 0, 0, 63, 255, 255, 196, 0, 0, 0, 0, 0, 0, 0, 203, 255, 255, 49, 255, 255, 212, 40, 255, 255, 180, 0, 0, 0, 0, 0,
++    1, 226, 255, 249, 15, 255, 255, 212, 0, 0, 0, 0, 2, 142, 255, 255, 255, 255, 255, 255, 255, 142, 2, 0, 0, 1, 225, 255, 254, 26,
++    0, 0, 0, 0, 0, 37, 255, 255, 206, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 172, 8, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 78, 252,
++    255, 255, 255, 255, 255, 127, 0, 0, 0, 0, 0, 8, 178, 255, 255, 255, 255, 255, 250, 68, 200, 255, 255, 0, 0, 0, 0, 0, 128, 255,
++    255, 255, 255, 255, 255, 255, 172, 8, 0, 0, 0, 0, 255, 255, 212, 141, 255, 255, 255, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 233,
++    255, 253, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0,
++    8, 178, 255, 255, 255, 255, 255, 250, 68, 200, 255, 255, 0, 0, 0, 0, 255, 255, 212, 78, 252, 255, 255, 255, 255, 255, 131, 0, 0, 0,
++    0, 255, 255, 255, 255, 255, 255, 255, 128, 0, 0, 255, 255, 212, 0, 0, 1, 226, 255, 254, 25, 0, 0, 0, 0, 0, 31, 255, 255, 214,
++    0, 255, 255, 212, 0, 216, 255, 251, 21, 0, 0, 0, 0, 63, 255, 255, 183, 0, 255, 255, 212, 0, 0, 0, 0, 126, 255, 255, 250, 165,
++    129, 166, 250, 255, 255, 125, 0, 0, 0, 136, 255, 255, 109, 0, 0, 0, 0, 0, 122, 255, 255, 115, 0, 0, 117, 255, 255, 248, 165, 128,
++    154, 239, 255, 255, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 224, 234, 221, 139, 141, 215, 255, 255, 253, 46, 0, 0, 0, 0, 151, 255, 255, 251, 168, 130,
++    165, 250, 228, 222, 255, 255, 0, 0, 0, 0, 117, 255, 255, 248, 165, 128, 154, 239, 255, 255, 158, 0, 0, 0, 0, 255, 255, 240, 250, 221,
++    140, 126, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 158, 255, 255, 245, 116, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255,
++    255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 151, 255, 255, 251, 168, 130, 165, 250, 228, 222, 255, 255, 0, 0, 0, 0, 255,
++    255, 224, 234, 221, 139, 141, 215, 255, 255, 253, 49, 0, 0, 0, 120, 120, 255, 255, 255, 120, 120, 60, 0, 0, 255, 255, 212, 0, 0, 0,
++    138, 255, 255, 106, 0, 0, 0, 0, 0, 116, 255, 255, 123, 0, 255, 255, 212, 0, 133, 255, 255, 109, 0, 0, 0, 0, 154, 255, 255, 99,
++    0, 255, 255, 212, 0, 0, 0, 34, 249, 255, 242, 50, 0, 0, 0, 53, 243, 255, 249, 34, 0, 0, 44, 255, 255, 193, 0, 0, 0, 0,
++    0, 206, 255, 253, 26, 0, 31, 246, 255, 229, 41, 0, 0, 0, 25, 218, 255, 255, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 255, 184, 8, 0, 0, 8, 189,
++    255, 255, 138, 0, 0, 0, 45, 253, 255, 244, 55, 0, 0, 0, 51, 241, 255, 255, 255, 0, 0, 0, 31, 246, 255, 229, 41, 0, 0, 0,
++    25, 218, 255, 255, 51, 0, 0, 0, 255, 255, 255, 177, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 230, 255, 255, 255,
++    248, 180, 110, 35, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 45, 253, 255, 244, 55,
++    0, 0, 0, 51, 241, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 184, 8, 0, 0, 8, 189, 255, 255, 140, 0, 0, 0, 0, 0, 255,
++    255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 47, 255, 255, 189, 0, 0, 0, 0, 0, 201, 255, 255, 33, 0, 255, 255, 212,
++    0, 43, 255, 255, 201, 0, 0, 0, 6, 238, 255, 247, 16, 0, 255, 255, 212, 0, 0, 0, 127, 255, 255, 118, 0, 0, 0, 0, 0, 122,
++    255, 255, 126, 0, 0, 0, 209, 255, 253, 23, 0, 0, 0, 34, 255, 255, 188, 0, 0, 123, 255, 255, 83, 0, 0, 0, 0, 0, 74, 255,
++    255, 148, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 212, 255,
++    255, 0, 0, 0, 255, 255, 255, 35, 0, 0, 0, 0, 59, 255, 255, 186, 0, 0, 0, 134, 255, 255, 122, 0, 0, 0, 0, 0, 119, 255,
++    255, 255, 0, 0, 0, 123, 255, 255, 83, 0, 0, 0, 0, 0, 74, 255, 255, 148, 0, 0, 0, 255, 255, 252, 25, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 192, 255, 255, 255, 255, 255, 255, 206, 98, 2, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0,
++    0, 0, 0, 212, 255, 255, 0, 0, 134, 255, 255, 122, 0, 0, 0, 0, 0, 119, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 35, 0,
++    0, 0, 0, 59, 255, 255, 187, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 212, 255, 252,
++    20, 0, 0, 0, 30, 254, 255, 196, 0, 0, 255, 255, 212, 0, 0, 207, 255, 255, 38, 0, 0, 80, 255, 255, 168, 0, 0, 255, 255, 212,
++    0, 0, 0, 201, 255, 255, 24, 0, 0, 0, 0, 0, 28, 255, 255, 201, 0, 0, 0, 117, 255, 255, 105, 0, 0, 0, 118, 255, 255, 96,
++    0, 0, 199, 255, 243, 4, 0, 0, 0, 0, 0, 4, 244, 255, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 228, 0, 0, 0, 0, 0, 14, 255, 255, 207, 0,
++    0, 0, 203, 255, 255, 27, 0, 0, 0, 0, 0, 26, 255, 255, 255, 0, 0, 0, 199, 255, 243, 4, 0, 0, 0, 0, 0, 4, 244, 255,
++    211, 0, 0, 0, 255, 255, 221, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66, 162, 236, 255, 255, 255,
++    255, 255, 207, 36, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 203, 255, 255, 27, 0, 0, 0, 0, 0,
++    26, 255, 255, 255, 0, 0, 0, 0, 255, 255, 228, 0, 0, 0, 0, 0, 14, 255, 255, 207, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0,
++    0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 122, 255, 255, 99, 0, 0, 0, 114, 255, 255, 105, 0, 0, 255, 255, 212, 0, 0, 113, 255,
++    255, 129, 0, 0, 170, 255, 255, 73, 0, 0, 255, 255, 212, 0, 0, 0, 231, 255, 231, 0, 0, 0, 0, 0, 0, 0, 233, 255, 230, 0,
++    0, 0, 28, 253, 255, 189, 0, 0, 0, 202, 255, 247, 14, 0, 0, 230, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 237, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 232, 120, 120, 120, 120, 120, 120, 120, 120, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 231, 255, 233, 0, 0, 0, 0, 0, 0, 0, 233, 255, 255, 0, 0,
++    0, 230, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 237, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 52, 126, 214, 255, 255, 255, 226, 16, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212,
++    255, 255, 0, 0, 231, 255, 233, 0, 0, 0, 0, 0, 0, 0, 233, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 32, 255, 255, 182, 0, 0, 0,
++    199, 255, 250, 19, 0, 0, 255, 255, 212, 0, 0, 23, 252, 255, 212, 0, 8, 245, 255, 231, 3, 0, 0, 255, 255, 212, 0, 0, 0, 250,
++    255, 216, 0, 0, 0, 0, 0, 0, 0, 217, 255, 249, 0, 0, 0, 0, 190, 255, 252, 20, 0, 30, 255, 255, 169, 0, 0, 0, 249, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 250, 255,
++    216, 0, 0, 0, 0, 0, 0, 0, 217, 255, 255, 0, 0, 0, 249, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 225, 255, 255,
++    126, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 250, 255, 216, 0, 0, 0, 0, 0, 0, 0, 217, 255, 255,
++    0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255,
++    255, 212, 0, 0, 0, 0, 0, 197, 255, 249, 15, 0, 28, 254, 255, 179, 0, 0, 0, 255, 255, 212, 0, 0, 0, 183, 255, 255, 29, 72,
++    255, 255, 140, 0, 0, 0, 255, 255, 212, 0, 0, 0, 232, 255, 231, 0, 0, 0, 0, 0, 0, 0, 232, 255, 231, 0, 0, 0, 0, 99,
++    255, 255, 99, 0, 112, 255, 255, 78, 0, 0, 0, 232, 255, 255, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0,
++    0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 237, 255, 228, 0, 0, 0, 0, 0, 0, 0, 229, 255, 255, 0, 0, 0, 232, 255, 255,
++    120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 56, 255, 255, 190, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0,
++    237, 255, 228, 0, 0, 0, 0, 0, 0, 0, 229, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0,
++    0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 106, 255, 255, 91, 0, 111, 255, 255, 87, 0,
++    0, 0, 255, 255, 212, 0, 0, 0, 89, 255, 255, 98, 143, 255, 255, 45, 0, 0, 0, 255, 255, 212, 0, 0, 0, 203, 255, 255, 24, 0,
++    0, 0, 0, 0, 26, 255, 255, 202, 0, 0, 0, 0, 15, 247, 255, 173, 0, 187, 255, 237, 5, 0, 0, 0, 203, 255, 249, 9, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 213, 255, 253, 17, 0, 0,
++    0, 0, 0, 17, 253, 255, 255, 0, 0, 0, 203, 255, 249, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 74, 164, 164, 67, 0, 0, 0, 0, 0, 0, 0, 11, 255, 255, 201, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 213, 255, 253, 17, 0, 0, 0, 0, 0, 17, 253, 255, 255, 0, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0,
++    0, 0, 0, 20, 251, 255, 163, 0, 187, 255, 242, 9, 0, 0, 0, 255, 255, 212, 0, 0, 0, 9, 242, 255, 163, 209, 255, 206, 0, 0,
++    0, 0, 255, 255, 212, 0, 0, 0, 130, 255, 255, 117, 0, 0, 0, 0, 0, 120, 255, 255, 128, 0, 0, 0, 0, 0, 172, 255, 241, 15,
++    248, 255, 151, 0, 0, 0, 0, 130, 255, 255, 94, 0, 0, 0, 0, 0, 7, 74, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 154, 255, 255, 103, 0, 0, 0, 0, 0, 100, 255, 255, 255, 0, 0, 0, 130, 255, 255, 94, 0, 0, 0,
++    0, 0, 7, 74, 19, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 87, 255, 255, 172, 0,
++    0, 0, 0, 0, 0, 0, 75, 255, 255, 168, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 154, 255, 255, 103,
++    0, 0, 0, 0, 0, 100, 255, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0,
++    255, 255, 212, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 181, 255, 231, 11, 248, 255, 161, 0, 0, 0, 0, 255, 255,
++    212, 0, 0, 0, 0, 159, 255, 247, 254, 255, 111, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 37, 250, 255, 242, 50, 0, 0, 0, 52,
++    242, 255, 250, 37, 0, 0, 0, 0, 0, 80, 255, 255, 134, 255, 255, 59, 0, 0, 0, 0, 37, 250, 255, 234, 47, 0, 0, 0, 3, 148,
++    255, 255, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212,
++    255, 255, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 67, 255, 255, 236, 44, 0, 0, 0, 36, 231,
++    255, 255, 255, 0, 0, 0, 37, 250, 255, 234, 47, 0, 0, 0, 3, 148, 255, 255, 140, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 18, 243, 255, 255, 117, 2, 0, 0, 0, 0, 53, 230, 255, 255, 81, 0, 0, 0, 249, 255, 229, 0,
++    0, 0, 0, 0, 212, 255, 255, 0, 0, 67, 255, 255, 236, 44, 0, 0, 0, 36, 231, 255, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0,
++    0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 247, 255, 236, 3, 0, 0, 0, 0, 249, 255, 229, 0, 0, 0, 0, 0, 0,
++    91, 255, 255, 119, 255, 255, 70, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 65, 255, 255, 255, 251, 21, 0, 0, 0, 0, 255, 255,
++    212, 0, 0, 0, 0, 128, 255, 255, 250, 164, 129, 166, 250, 255, 255, 128, 0, 0, 0, 0, 0, 0, 6, 238, 255, 255, 255, 223, 1, 0,
++    0, 0, 0, 0, 124, 255, 255, 249, 174, 130, 143, 210, 255, 255, 247, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212,
++    0, 0, 0, 0, 178, 255, 255, 248, 164, 128, 159, 245, 223, 233, 255, 255, 0, 0, 0, 0, 124, 255, 255, 249, 174, 130, 143, 210, 255, 255,
++    247, 43, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 113, 255, 255, 255, 221, 151, 125, 137,
++    191, 254, 255, 255, 185, 2, 0, 0, 0, 215, 255, 255, 155, 114, 0, 0, 0, 212, 255, 255, 0, 0, 0, 178, 255, 255, 248, 164, 128, 159,
++    245, 223, 233, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 201, 255, 255, 178,
++    127, 71, 0, 0, 215, 255, 255, 155, 114, 0, 0, 0, 0, 11, 244, 255, 245, 255, 231, 3, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0,
++    0, 1, 226, 255, 255, 177, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 2, 144, 255, 255, 255, 255, 255, 255, 255, 144, 2, 0,
++    0, 0, 0, 0, 0, 0, 153, 255, 255, 255, 132, 0, 0, 0, 0, 0, 0, 1, 132, 255, 255, 255, 255, 255, 255, 255, 244, 78, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 20, 199, 255, 255, 255, 255, 255, 251, 66, 212, 255, 255, 0,
++    0, 0, 0, 1, 132, 255, 255, 255, 255, 255, 255, 255, 244, 78, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 116, 247, 255, 255, 255, 255, 255, 255, 255, 255, 169, 12, 0, 0, 0, 0, 116, 255, 255, 255, 254, 16, 0, 0,
++    212, 255, 255, 0, 0, 0, 20, 199, 255, 255, 255, 255, 255, 251, 66, 212, 255, 255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 0, 0, 80, 255, 255, 255, 255, 163, 0, 0, 116, 255, 255, 255, 254, 16, 0, 0, 0, 0, 166, 255, 255,
++    255, 143, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 135, 255, 255, 83, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0,
++    0, 0, 0, 63, 172, 223, 248, 224, 173, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 62, 255, 255, 255, 41, 0, 0, 0, 0, 0, 0,
++    0, 0, 52, 157, 216, 245, 243, 210, 137, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 212, 255, 255, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0,
++    0, 8, 110, 205, 242, 242, 190, 62, 0, 212, 255, 255, 0, 0, 0, 0, 0, 0, 52, 157, 216, 245, 243, 210, 137, 26, 0, 0, 0, 0,
++    0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 128, 199, 232, 250, 238, 213, 151, 62, 0,
++    0, 0, 0, 0, 0, 3, 117, 216, 248, 232, 50, 0, 0, 212, 255, 255, 0, 0, 0, 0, 8, 110, 205, 242, 242, 190, 62, 0, 212, 255,
++    255, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 255, 255, 212, 0, 0, 0, 0, 0, 0, 80, 200, 247, 247, 172, 0, 0,
++    3, 117, 216, 248, 232, 50, 0, 0, 0, 0, 75, 255, 255, 255, 52, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 223, 255, 247, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 223, 255, 247, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 255, 255, 216, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 51, 5, 0,
++    0, 0, 0, 0, 15, 254, 255, 218, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 51, 5, 0, 0, 0, 0, 0, 15, 254, 255, 218, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 93, 255, 255, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 38, 189, 255, 160, 6, 0, 0, 0, 6, 167, 255, 255, 152, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 38, 189, 255,
++    160, 6, 0, 0, 0, 6, 167, 255, 255, 152, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 197, 255, 253, 33, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 227, 255, 255, 223, 147, 126, 152, 226,
++    255, 255, 244, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 227, 255, 255, 223, 147, 126, 152, 226, 255, 255, 244, 38, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128,
++    143, 198, 255, 255, 169, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 43, 222, 255, 255, 255, 255, 255, 255, 255, 238, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 222, 255, 255, 255, 255,
++    255, 255, 255, 238, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 244, 255, 255, 255, 225, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 113, 194, 236, 251, 236, 200, 126, 20, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 11, 113, 194, 236, 251, 236, 200, 126, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 225, 249, 232, 158, 26,
++    0, 0, 0, 0, 0, 0, 0, 0,
++];
++pub(crate) const ADJUST: AlphaMask = AlphaMask {
++    width: 253,
++    height: 26,
++    pixels: ADJUST_PIXELS,
++};
++
+--- a/crates/t1-touchbar/src/overlay_state.rs	2026-09-21 00:02:03.000000000 +0200
++++ b/crates/t1-touchbar/src/overlay_state.rs	2026-12-18 15:36:03.293360389 +0100
+@@ -33,6 +33,10 @@
+     Approve,
+     Retry,
+     Success,
++    /// Downstream: Touch ID gave up; the password is needed.
++    Password,
++    /// Downstream: the sensor read was poor; move the finger slightly.
++    Adjust,
+ }
+ 
+ impl OverlayState {
+@@ -44,6 +48,8 @@
+             Self::Approve => "approve",
+             Self::Retry => "retry",
+             Self::Success => "success",
++            Self::Password => "password",
++            Self::Adjust => "adjust",
+         }
+     }
+ 
+@@ -54,6 +60,8 @@
+             "approve" => Some(Self::Approve),
+             "retry" => Some(Self::Retry),
+             "success" => Some(Self::Success),
++            "password" => Some(Self::Password),
++            "adjust" => Some(Self::Adjust),
+             _ => None,
+         }
+     }
+--- a/crates/t1-touchbar/src/touch_id_overlay.rs	2026-12-07 14:46:23.266312676 +0100
++++ b/crates/t1-touchbar/src/touch_id_overlay.rs	2026-12-18 15:37:21.422274324 +0100
+@@ -30,6 +30,11 @@
+     green: 209,
+     blue: 88,
+ };
++const PASSWORD_TINT: Rgb = Rgb {
++    red: 255,
++    green: 179,
++    blue: 64,
++};
+ const ENROLLMENT_PROGRESS: Rgb = Rgb {
+     red: 64,
+     green: 156,
+@@ -78,7 +83,8 @@
+         };
+         shown.as_secs_f32() < ENTRANCE
+             || waiting(state)
+-            || (state == OverlayState::Retry && in_state.as_secs_f32() < SHAKE)
++            || (shakes(state) && in_state.as_secs_f32() < SHAKE)
++            || (state == OverlayState::Success && in_state.as_secs_f32() < UNLOCK)
+     }
+ 
+     /// Horizontal offsets in native px: (label, arrow).
+@@ -91,7 +97,7 @@
+             ENTRANCE_SLIDE * (1.0 - t).powi(3)
+         };
+         let t = in_state.as_secs_f32();
+-        let shake = if state == OverlayState::Retry && t < SHAKE {
++        let shake = if shakes(state) && t < SHAKE {
+             SHAKE_DISTANCE
+                 * (1.0 - t / SHAKE)
+                 * (t * SHAKE_FREQUENCY * std::f32::consts::TAU).sin()
+@@ -116,10 +122,128 @@
+ const fn waiting(state: OverlayState) -> bool {
+     matches!(
+         state,
+-        OverlayState::Authenticate | OverlayState::Approve | OverlayState::Retry
++        OverlayState::Authenticate
++            | OverlayState::Approve
++            | OverlayState::Retry
++            | OverlayState::Adjust
+     )
+ }
+ 
++/// States that announce a failed read with the password-field shake.
++const fn shakes(state: OverlayState) -> bool {
++    matches!(state, OverlayState::Retry | OverlayState::Password)
++}
++
++/// Downstream: unlock animation length (ring sweep, check, pop, ripple).
++const UNLOCK: f32 = 0.9;
++
++/// Seconds into the unlock animation, or `None` to draw it finished.
++fn unlock_time(motion: OverlayMotion) -> Option<f32> {
++    motion.timing.map(|(_, in_state)| in_state.as_secs_f32())
++}
++
++fn ease_out(t: f32) -> f32 {
++    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
++}
++
++/// Downstream: the green ring sweeps closed, the check draws itself, the
++/// badge pops once and a ripple runs outwards. `time` of `None` (tests,
++/// static callers) draws the settled badge.
++#[allow(clippy::many_single_char_names)]
++fn paint_unlock(
++    frame: &mut Xrgb8888Frame<'_>,
++    center: paint::Point,
++    scale: f32,
++    time: Option<f32>,
++    opacity: f32,
++    clip: paint::RectF,
++) {
++    let t = time.unwrap_or(UNLOCK);
++    let sweep = ease_out(t / 0.30);
++    let first = ((t - 0.16) / 0.10).clamp(0.0, 1.0);
++    let second = ease_out((t - 0.26) / 0.16);
++    let pop = 1.0 + 0.12 * (std::f32::consts::PI * ((t - 0.40) / 0.24).clamp(0.0, 1.0)).sin();
++    let k = scale * pop;
++    let at = |x: f32, y: f32| pt(center.x + x * k, center.y + y * k);
++    let mut shapes = Vec::new();
++    if sweep > 0.0 {
++        shapes.push((
++            Shape::Arc {
++                c: center,
++                radius: 12.0 * k,
++                mid: -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * sweep,
++                half: std::f32::consts::PI * sweep,
++                r: 1.0 * scale,
++            },
++            Op::Add,
++        ));
++    }
++    let (a, b, c) = (at(-5.5, 0.0), at(-1.5, 4.0), at(6.5, -4.5));
++    if first > 0.0 {
++        shapes.push((
++            Shape::Segment { a, b: pt(paint::lerp(a.x, b.x, first), paint::lerp(a.y, b.y, first)), r: 1.1 * scale },
++            Op::Add,
++        ));
++    }
++    if second > 0.0 {
++        shapes.push((
++            Shape::Segment { a: b, b: pt(paint::lerp(b.x, c.x, second), paint::lerp(b.y, c.y, second)), r: 1.1 * scale },
++            Op::Add,
++        ));
++    }
++    paint::paint(frame, &shapes, SUCCESS, opacity, Some(clip));
++
++    let ripple = (t - 0.36) / 0.55;
++    if time.is_some() && ripple > 0.0 && ripple < 1.0 {
++        paint::paint(
++            frame,
++            &[(
++                Shape::Arc {
++                    c: center,
++                    radius: (12.0 + 14.0 * ease_out(ripple)) * scale,
++                    mid: 0.0,
++                    half: std::f32::consts::PI,
++                    r: 1.2 * scale,
++                },
++                Op::Add,
++            )],
++            SUCCESS,
++            opacity * 0.55 * (1.0 - ripple).powi(2),
++            Some(clip),
++        );
++    }
++}
++
++/// Downstream: a closed padlock where the arrow would point at the sensor.
++fn paint_padlock(
++    frame: &mut Xrgb8888Frame<'_>,
++    center: paint::Point,
++    scale: f32,
++    opacity: f32,
++    clip: paint::RectF,
++) {
++    let at = |x: f32, y: f32| pt(center.x + x * scale, center.y + y * scale);
++    paint::paint(
++        frame,
++        &[
++            (
++                Shape::RoundRect { c: at(0.0, 4.0), half: pt(9.0 * scale, 7.0 * scale), radius: 2.0 * scale },
++                Op::Add,
++            ),
++            (
++                Shape::Arc { c: at(0.0, -3.0), radius: 5.5 * scale, mid: -std::f32::consts::FRAC_PI_2, half: std::f32::consts::FRAC_PI_2, r: 1.4 * scale },
++                Op::Add,
++            ),
++            (Shape::Segment { a: at(-5.5, -3.0), b: at(-5.5, -1.0), r: 1.4 * scale }, Op::Add),
++            (Shape::Segment { a: at(5.5, -3.0), b: at(5.5, -1.0), r: 1.4 * scale }, Op::Add),
++            (Shape::Circle { c: at(0.0, 3.5), r: 1.6 * scale }, Op::Cut),
++        ],
++        PASSWORD_TINT,
++        opacity,
++        Some(clip),
++    );
++}
++
+ /// Pure layout for the cosmetic state shared by the built-in and custom bars.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct TouchIdOverlay {
+@@ -275,16 +399,21 @@
+                     .unwrap_or(u8::MAX);
+             }
+         }
+-        frame.blend_mask(
+-            bounds,
+-            &indicator,
+-            if state == OverlayState::Success {
+-                SUCCESS
+-            } else {
+-                FOREGROUND
+-            },
+-        )?;
+-        if state != OverlayState::Success {
++        frame.blend_mask(bounds, &indicator, FOREGROUND)?;
++        let badge_center = {
++            let right = self.width as f32 - NATIVE_RIGHT_MARGIN as f32 * scale_factor;
++            pt(
++                right - NATIVE_ARROW_WIDTH as f32 * scale_factor / 2.0,
++                self.height as f32 / 2.0,
++            )
++        };
++        let clip = paint::RectF::from_rectangle(bounds);
++        let alpha = f32::from(opacity) / 255.0;
++        if state == OverlayState::Success {
++            paint_unlock(frame, badge_center, scale_factor, unlock_time(motion), alpha, clip);
++        } else if state == OverlayState::Password {
++            paint_padlock(frame, badge_center, scale_factor, alpha, clip);
++        } else {
+             // Antialiased, so it can glide in sub-pixel steps.
+             let right = self.width as f32 - NATIVE_RIGHT_MARGIN as f32 * scale_factor
+                 + arrow_shift * scale_factor;
+@@ -380,10 +509,7 @@
+ }
+ 
+ const fn cancellable(state: OverlayState) -> bool {
+-    matches!(
+-        state,
+-        OverlayState::Authenticate | OverlayState::Approve | OverlayState::Retry
+-    )
++    waiting(state)
+ }
+ 
+ const fn state_label(state: OverlayState) -> AlphaMask {
+@@ -393,6 +519,8 @@
+         OverlayState::Approve => overlay_labels::APPROVE,
+         OverlayState::Retry => overlay_labels::RETRY,
+         OverlayState::Success => overlay_labels::SUCCESS,
++        OverlayState::Password => overlay_labels::PASSWORD,
++        OverlayState::Adjust => overlay_labels::ADJUST,
+     }
+ }
+ 
+@@ -403,29 +531,16 @@
+             .unwrap_or(0)
+     ];
+     let scale_factor = f64::from(height) / f64::from(NATIVE_HEIGHT);
+-    let arrow_width = f64::from(NATIVE_ARROW_WIDTH) * scale_factor;
+-    let arrow_left =
+-        f64::from(bounds.width) - f64::from(NATIVE_RIGHT_MARGIN) * scale_factor - arrow_width;
+     let center_y = f64::from(height) / 2.0;
+     let cancel_center = f64::from(NATIVE_CANCEL_CENTER_OFFSET) * scale_factor;
+     for y in 0..bounds.height {
+         for x in 0..bounds.width {
+             let sample_x = f64::from(x) + 0.5;
+             let sample_y = f64::from(y) + 0.5;
+-            let covered = if state == OverlayState::Success {
+-                success_contains(
+-                    sample_x,
+-                    sample_y,
+-                    arrow_left,
+-                    arrow_width,
+-                    center_y,
+-                    scale_factor,
+-                )
+-            } else {
+-                // The arrow is painted separately (antialiased, animated).
+-                cancellable(state)
+-                    && cancel_contains(sample_x, sample_y, cancel_center, center_y, scale_factor)
+-            };
++            // Arrow, unlock badge and padlock are painted separately
++            // (antialiased, animated).
++            let covered = cancellable(state)
++                && cancel_contains(sample_x, sample_y, cancel_center, center_y, scale_factor);
+             if covered {
+                 let index = usize::try_from(u64::from(y) * u64::from(bounds.width) + u64::from(x))
+                     .unwrap_or(0);
+@@ -461,32 +576,6 @@
+         )
+ }
+ 
+-fn success_contains(x: f64, y: f64, left: f64, width: f64, center_y: f64, scale: f64) -> bool {
+-    let center_x = left + width / 2.0;
+-    let dx = x - center_x;
+-    let dy = y - center_y;
+-    let distance = (dx * dx + dy * dy).sqrt();
+-    (distance - 12.0 * scale).abs() <= scale
+-        || line_contains(
+-            x,
+-            y,
+-            center_x - 5.5 * scale,
+-            center_y,
+-            center_x - 1.5 * scale,
+-            center_y + 4.0 * scale,
+-            1.1 * scale,
+-        )
+-        || line_contains(
+-            x,
+-            y,
+-            center_x - 1.5 * scale,
+-            center_y + 4.0 * scale,
+-            center_x + 6.5 * scale,
+-            center_y - 4.5 * scale,
+-            1.1 * scale,
+-        )
+-}
+-
+ fn line_contains(
+     x: f64,
+     y: f64,
+@@ -528,7 +617,13 @@
+ 
+         let (label, arrow) = OverlayMotion::at(ms(0), ms(0)).offsets(OverlayState::Success);
+         assert!((label - ENTRANCE_SLIDE).abs() < 1e-3 && (arrow - ENTRANCE_SLIDE).abs() < 1e-3);
+-        assert!(!OverlayMotion::at(ms(400), ms(400)).moving(OverlayState::Success));
++        // The unlock badge animates once, then rests.
++        assert!(OverlayMotion::at(ms(400), ms(400)).moving(OverlayState::Success));
++        assert!(!OverlayMotion::at(ms(1_000), ms(1_000)).moving(OverlayState::Success));
++        // Password shakes once and rests; Adjust keeps nudging like a prompt.
++        assert!(OverlayMotion::at(ms(5_000), ms(100)).moving(OverlayState::Password));
++        assert!(!OverlayMotion::at(ms(5_000), ms(1_000)).moving(OverlayState::Password));
++        assert!(OverlayMotion::at(ms(5_000), ms(5_000)).moving(OverlayState::Adjust));
+ 
+         // Waiting prompts keep nudging the arrow, never the label.
+         assert!(OverlayMotion::at(ms(10_000), ms(10_000)).moving(OverlayState::Authenticate));
+@@ -578,6 +673,28 @@
+         pixels
+     }
+ 
++    fn rendered_unlock(at: Option<u64>) -> Vec<u8> {
++        let (width, height) = (400, 60);
++        let mut pixels = stock_frame(width, height, false);
++        let mut frame = Xrgb8888Frame::new(width, height, width * 4, &mut pixels).unwrap();
++        let motion = at.map_or_else(OverlayMotion::default, |t| OverlayMotion::at(ms(t), ms(t)));
++        TouchIdOverlay::new(width, height)
++            .render_animated(&mut frame, Some(OverlayState::Success), None, u8::MAX, motion)
++            .unwrap();
++        pixels
++    }
++
++    #[test]
++    fn unlock_badge_draws_itself_and_settles() {
++        let settled = rendered_unlock(None);
++        let frames: Vec<_> = [0, 100, 250, 400, 600].map(|t| rendered_unlock(Some(t))).into();
++        for pair in frames.windows(2) {
++            assert_ne!(pair[0], pair[1]);
++        }
++        assert!(frames.iter().all(|frame| frame != &settled));
++        assert_eq!(rendered_unlock(Some(2_000)), settled);
++    }
++
+     fn rendered_enrollment_progress(progress: u16) -> Vec<u8> {
+         let width = 130;
+         let height = 20;
+@@ -603,6 +720,8 @@
+             OverlayState::Approve,
+             OverlayState::Retry,
+             OverlayState::Success,
++            OverlayState::Password,
++            OverlayState::Adjust,
+         ]
+         .map(|state| rendered(Some(state), false));
+ 
