@@ -1,0 +1,73 @@
+#!/bin/bash
+# mbp-ac-idle: no screen dim/blank while on the charger, normal idle on battery.
+#
+# GNOME has a single idle-delay for both power sources. This user service
+# watches the AC adapter: on AC it sets idle-delay 0 and idle-dim off (so an
+# external-monitor desk setup never fades out); on battery it puts back the
+# values the user had (remembered each time we switch to AC, so a change made
+# in Settings while on battery is kept).
+#
+#   mbp-ac-idle          run (user service)
+#   mbp-ac-idle restore  put the battery values back (ExecStopPost)
+set -u
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/mbp-ac-idle"
+SESS=org.gnome.desktop.session
+PWR=org.gnome.settings-daemon.plugins.power
+
+ac_online() {
+    local s
+    for s in /sys/class/power_supply/*; do
+        [ "$(cat "$s/type" 2>/dev/null)" = Mains ] || continue
+        [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && return 0
+    done
+    return 1
+}
+
+save_battery_values() {
+    local delay dim
+    delay=$(gsettings get $SESS idle-delay | awk '{print $NF}')
+    dim=$(gsettings get $PWR idle-dim)
+    # 0/false means we set them ourselves (e.g. crash while on AC): keep old file.
+    [ "$delay" = 0 ] && [ -f "$STATE" ] && return
+    mkdir -p "$(dirname "$STATE")"
+    printf '%s %s\n' "$delay" "$dim" >"$STATE"
+}
+
+restore() {
+    local delay=300 dim=true
+    [ -f "$STATE" ] && read -r delay dim <"$STATE"
+    [ "$delay" = 0 ] && delay=300
+    gsettings set $SESS idle-delay "$delay"
+    gsettings set $PWR idle-dim "$dim"
+}
+
+apply() {
+    if ac_online; then
+        [ "$(gsettings get $SESS idle-delay | awk '{print $NF}')" = 0 ] || save_battery_values
+        gsettings set $SESS idle-delay 0
+        gsettings set $PWR idle-dim false
+        echo "AC: screen never dims/blanks"
+    else
+        restore
+        echo "battery: idle-delay $(gsettings get $SESS idle-delay | awk '{print $NF}') s"
+    fi
+}
+
+if [ "${1:-}" = restore ]; then
+    restore
+    exit 0
+fi
+
+last=
+check() {
+    local now=bat
+    ac_online && now=ac
+    [ "$now" = "$last" ] && return
+    last=$now
+    apply
+}
+
+check
+# UPower emits a line on every power-supply change; re-check on each.
+upower --monitor | while read -r _; do check; done
