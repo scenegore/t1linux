@@ -87,12 +87,24 @@ export class FingerprintRecovery {
             return null;
         if (prompt._entry?.get_text())
             return null;
+        // A Touch ID check is still in flight (often still loading the
+        // keybag right after a wake): resetting now would cancel it.
+        if (touchIdBusy())
+            return null;
         // Unknown Shell internals: do nothing rather than reset blindly.
         const fingerprintActive = fingerprintRunning(verifier);
         if (fingerprintActive === null || fingerprintActive)
             return null;
         return prompt;
     }
+}
+
+// The Touch ID broker keeps this file while a check (or its result) is on
+// the Touch Bar. Readable by members of the t1bridge group.
+const TOUCH_ID_STATE = '/run/t1bridge/touch-id-state.json';
+
+function touchIdBusy() {
+    return GLib.file_test(TOUCH_ID_STATE, GLib.FileTest.EXISTS);
 }
 
 // true/false whether the fingerprint conversation runs, null if unknown.
