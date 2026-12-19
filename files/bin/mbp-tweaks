@@ -18,14 +18,15 @@ const EXTENSIONS = [
     {uuid: 'mbp-status@t1linux', section: 'Top Bar'},
 ];
 
-// System helpers worth seeing at a glance: [unit, title, user unit?].
+// System helpers worth seeing at a glance: [unit, title, user unit?, runs
+// only while going to sleep?].
 const SERVICES = [
     ['t1-touchbar-hw.service', 'Touch Bar display and touch', false],
     ['t1-touchbar.service', 'Touch Bar contents', true],
     ['t1-touchid-auth.socket', 'Touch ID', false],
     ['mbp-escape-remap.service', 'Escape key remap', false],
     ['mbp-tbauto.service', 'Thunderbolt auto power-off', false],
-    ['mbp-lid-guard.service', 'Lid wake guard', false],
+    ['mbp-lid-guard.service', 'Lid sleep guard', false, true],
     ['mbp-camera.service', 'Camera for apps', false],
     ['mbp-wifi-akmfix.service', 'Wi-Fi roaming fix (eduroam)', false],
     ['mbp-audio-jackfix.service', 'Headphone jack fix', true],
@@ -79,9 +80,10 @@ async function extensionPages(uuid) {
     return {settings, pages: module.buildPages(settings, dir)};
 }
 
-function unitState(bus, unit) {
+// ActiveState, or with `file` true UnitFileState (enabled, disabled, ...).
+function unitState(bus, unit, file = false) {
     return new Promise(resolve => {
-        bus.call(SYSTEMD, MANAGER_PATH, MANAGER, 'GetUnit', new GLib.Variant('(s)', [unit]),
+        bus.call(SYSTEMD, MANAGER_PATH, MANAGER, 'LoadUnit', new GLib.Variant('(s)', [unit]),
             null, Gio.DBusCallFlags.NONE, 2000, null, (conn, res) => {
                 let path;
                 try {
@@ -91,7 +93,7 @@ function unitState(bus, unit) {
                     return;
                 }
                 conn.call(SYSTEMD, path, 'org.freedesktop.DBus.Properties', 'Get',
-                    new GLib.Variant('(ss)', ['org.freedesktop.systemd1.Unit', 'ActiveState']),
+                    new GLib.Variant('(ss)', ['org.freedesktop.systemd1.Unit', file ? 'UnitFileState' : 'ActiveState']),
                     null, Gio.DBusCallFlags.NONE, 2000, null, (c2, r2) => {
                         try {
                             resolve(c2.call_finish(r2).deepUnpack()[0].deepUnpack());
@@ -162,26 +164,39 @@ function batteryGroup() {
 function servicesGroup() {
     const group = new Adw.PreferencesGroup({
         title: 'Helpers',
-        description: 'The services that make this Mac\'s hardware work. Green = running.',
+        description: 'The services that make this Mac\'s hardware work. Green = running, or ' +
+            'ready for the ones that only run while the Mac goes to sleep.',
     });
     const system = Gio.DBus.system;
     const session = Gio.DBus.session;
     const entries = [];
-    for (const [unit, title, user] of SERVICES) {
+    for (const [unit, title, user, atSleep] of SERVICES) {
         if (!unitExists(unit, user))
             continue;
-        const row = new Adw.ActionRow({title, subtitle: unit});
+        const row = new Adw.ActionRow({
+            title,
+            subtitle: atSleep ? `${unit} · runs only while going to sleep` : unit,
+        });
         const label = new Gtk.Label({css_classes: ['dim-label']});
         row.add_suffix(label);
         group.add(row);
-        entries.push({unit, user, label});
+        entries.push({unit, user, atSleep, label});
     }
     const update = async () => {
-        for (const {unit, user, label} of entries) {
-            const state = await unitState(user ? session : system, unit);
-            const running = state === 'active';
-            label.label = running ? 'Running' : state[0].toUpperCase() + state.slice(1);
-            label.css_classes = running ? ['success'] : state === 'failed' ? ['error'] : ['dim-label'];
+        for (const {unit, user, atSleep, label} of entries) {
+            const bus = user ? session : system;
+            const state = await unitState(bus, unit);
+            let text = state[0].toUpperCase() + state.slice(1);
+            let good = state === 'active';
+            if (good) {
+                text = atSleep ? 'Working' : 'Running';
+            } else if (atSleep && state === 'inactive') {
+                const file = await unitState(bus, unit, true);
+                good = file === 'enabled';
+                text = good ? 'Ready' : 'Off';
+            }
+            label.label = text;
+            label.css_classes = good ? ['success'] : state === 'failed' ? ['error'] : ['dim-label'];
         }
     };
     update().catch(logError);
