@@ -23,6 +23,7 @@ import {SoundSection} from './sound.js';
 import {KeepAwake, awakeIcon} from './awake.js';
 import {QuickActions} from './quick.js';
 import {ClipboardHistory} from './clipboard.js';
+import {ExternalBrightness} from './displays.js';
 
 const HISTORY = 60;   // samples per graph (2 min at the default 2 s)
 const GRAPHS = {
@@ -63,6 +64,7 @@ export default class MbpStatusExtension extends Extension {
         this._settings = this.getSettings();
         this._sensors = new Sensors();
         this._reading = null;
+        this._externalBrightness = new ExternalBrightness();
 
         this._button = new PanelMenu.Button(0.0, this.metadata.name, false);
         const box = new St.BoxLayout({style_class: 'mbp-status-box', y_align: Clutter.ActorAlign.CENTER});
@@ -143,6 +145,8 @@ export default class MbpStatusExtension extends Extension {
 
     disable() {
         this._stopTimer();
+        this._externalBrightness?.destroy();
+        this._externalBrightness = null;
         this._quick?.destroy();
         this._clipboardHistory?.destroy();
         this._awake?.destroy();
