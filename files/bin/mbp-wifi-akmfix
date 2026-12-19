@@ -10,10 +10,14 @@
 # Fix: watch wpa_supplicant over D-Bus and remove the SHA256 AKMs from every network that is
 # added on a brcmfmac interface. wpa_supplicant re-reads key_mgmt on each attempt, so at worst
 # the first attempt fails and the retry 3 s later succeeds. No driver or NM changes.
+#
+# FT-PSK is stripped too: the firmware joins with FT-PSK fine, but an FT roam (e.g. 2.4 -> 5 GHz
+# on the same AP) never gets an auth reply -> "Authentication ... timed out" and ~20 s offline,
+# every 15-35 min on home routers with 802.11r on. Without FT a roam is a normal 4-way handshake.
 import os, sys
 from gi.repository import Gio, GLib
 
-STRIP = set(os.environ.get("MBP_AKM_STRIP", "WPA-EAP-SHA256 WPA-PSK-SHA256").split())
+STRIP = set(os.environ.get("MBP_AKM_STRIP", "WPA-EAP-SHA256 WPA-PSK-SHA256 FT-PSK").split())
 DEBUG = bool(os.environ.get("MBP_AKM_DEBUG"))
 DRIVERS = set(os.environ.get("MBP_AKM_DRIVERS", "brcmfmac").split())
 SVC, ROOT = "fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1"
