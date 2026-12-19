@@ -8,6 +8,7 @@
 // sensors.js (sysfs only, never wakes a sleeping dedicated GPU).
 
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 
@@ -111,7 +112,14 @@ export default class MbpStatusExtension extends Extension {
         this._clipboardHistory = new ClipboardHistory(menu, this._settings);
         this._quick = new QuickActions(menu, this._settings, this._clipboardHistory);
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        menu.addAction('Status Bar Settings', () => this.openPreferences());
+        menu.addAction('Settings', () => {
+            // MacBook Tweaks when installed, else the Extensions app.
+            const tweaks = Gio.DesktopAppInfo.new('t1linux-tweaks.desktop');
+            if (tweaks)
+                tweaks.launch([], null);
+            else
+                this.openPreferences();
+        });
         menu.connectObject('open-state-changed', (_m, open) => {
             if (!open)
                 return;

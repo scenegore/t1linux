@@ -1,0 +1,380 @@
+#!/usr/bin/gjs -m
+// MacBook Tweaks: one settings app for this MacBook Pro (2016-2017, T1).
+// Shows the Touch Bar and top bar settings pages of the t1linux GNOME
+// extensions (their pages.js, the same pages the Extensions app shows) next
+// to a "This Mac" page: battery health, the helper services, cleaning mode.
+
+import Adw from 'gi://Adw?version=1';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+import System from 'system';
+
+const APP_ID = 'io.github.scenegore.t1linux.Tweaks';
+const BATTERY = '/sys/class/power_supply/BAT0';
+
+const EXTENSIONS = [
+    {uuid: 't1-touchbar@t1linux', section: 'Touch Bar'},
+    {uuid: 'mbp-status@t1linux', section: 'Top Bar'},
+];
+
+// System helpers worth seeing at a glance: [unit, title, user unit?].
+const SERVICES = [
+    ['t1-touchbar-hw.service', 'Touch Bar display and touch', false],
+    ['t1-touchbar.service', 'Touch Bar contents', true],
+    ['t1-touchid-auth.socket', 'Touch ID', false],
+    ['mbp-escape-remap.service', 'Escape key remap', false],
+    ['mbp-tbauto.service', 'Thunderbolt auto power-off', false],
+    ['mbp-lid-guard.service', 'Lid wake guard', false],
+    ['mbp-camera.service', 'Camera for apps', false],
+    ['mbp-wifi-akmfix.service', 'Wi-Fi roaming fix (eduroam)', false],
+    ['mbp-audio-jackfix.service', 'Headphone jack fix', true],
+];
+
+const SYSTEMD = 'org.freedesktop.systemd1';
+const MANAGER_PATH = '/org/freedesktop/systemd1';
+const MANAGER = 'org.freedesktop.systemd1.Manager';
+
+function readText(path) {
+    try {
+        const [, bytes] = GLib.file_get_contents(path);
+        return new TextDecoder().decode(bytes).trim();
+    } catch (e) {
+        return null;
+    }
+}
+
+function readNumber(path) {
+    const text = readText(path);
+    return text === null ? null : Number(text);
+}
+
+// The extension's directory: the user's copy wins, as in GNOME Shell.
+function extensionDir(uuid) {
+    const dirs = [
+        GLib.build_filenamev([GLib.get_user_data_dir(), 'gnome-shell', 'extensions', uuid]),
+        ...GLib.get_system_data_dirs().map(d => GLib.build_filenamev([d, 'gnome-shell', 'extensions', uuid])),
+    ];
+    return dirs.find(d => GLib.file_test(GLib.build_filenamev([d, 'pages.js']), GLib.FileTest.EXISTS)) ?? null;
+}
+
+function extensionSettings(dir) {
+    const metadata = JSON.parse(readText(GLib.build_filenamev([dir, 'metadata.json'])));
+    const schemaDir = GLib.build_filenamev([dir, 'schemas']);
+    const source = GLib.file_test(GLib.build_filenamev([schemaDir, 'gschemas.compiled']), GLib.FileTest.EXISTS)
+        ? Gio.SettingsSchemaSource.new_from_directory(schemaDir, Gio.SettingsSchemaSource.get_default(), false)
+        : Gio.SettingsSchemaSource.get_default();
+    const schema = source.lookup(metadata['settings-schema'], true);
+    if (!schema)
+        throw new Error(`schema ${metadata['settings-schema']} not found`);
+    return new Gio.Settings({settings_schema: schema});
+}
+
+async function extensionPages(uuid) {
+    const dir = extensionDir(uuid);
+    if (!dir)
+        throw new Error('extension not installed');
+    const settings = extensionSettings(dir);
+    const module = await import(`file://${dir}/pages.js`);
+    return {settings, pages: module.buildPages(settings, dir)};
+}
+
+function unitState(bus, unit) {
+    return new Promise(resolve => {
+        bus.call(SYSTEMD, MANAGER_PATH, MANAGER, 'GetUnit', new GLib.Variant('(s)', [unit]),
+            null, Gio.DBusCallFlags.NONE, 2000, null, (conn, res) => {
+                let path;
+                try {
+                    [path] = conn.call_finish(res).deepUnpack();
+                } catch (e) {
+                    resolve('inactive');   // not loaded = not running
+                    return;
+                }
+                conn.call(SYSTEMD, path, 'org.freedesktop.DBus.Properties', 'Get',
+                    new GLib.Variant('(ss)', ['org.freedesktop.systemd1.Unit', 'ActiveState']),
+                    null, Gio.DBusCallFlags.NONE, 2000, null, (c2, r2) => {
+                        try {
+                            resolve(c2.call_finish(r2).deepUnpack()[0].deepUnpack());
+                        } catch (e) {
+                            resolve('unknown');
+                        }
+                    });
+            });
+    });
+}
+
+function unitExists(unit, user) {
+    const dirs = user
+        ? ['/etc/systemd/user', '/usr/lib/systemd/user', GLib.build_filenamev([GLib.get_user_config_dir(), 'systemd', 'user'])]
+        : ['/etc/systemd/system', '/usr/lib/systemd/system'];
+    return dirs.some(d => GLib.file_test(GLib.build_filenamev([d, unit]), GLib.FileTest.EXISTS));
+}
+
+function batteryGroup() {
+    const group = new Adw.PreferencesGroup({
+        title: 'Battery',
+        description: 'Like macOS, the charger stops at full and only tops up again below about 95 %, ' +
+            'so 95–99 % on the charger is normal. The top bar percentage is a little low because ' +
+            'it is computed with the rated voltage; "Fully charged" here is what the battery itself says.',
+    });
+    const rows = {
+        state: new Adw.ActionRow({title: 'State'}),
+        health: new Adw.ActionRow({title: 'Health', subtitle: 'Full capacity now, compared with new'}),
+        cycles: new Adw.ActionRow({title: 'Charge cycles'}),
+        charge: new Adw.ActionRow({title: 'Charge', subtitle: 'Of the current full capacity'}),
+    };
+    const labels = {};
+    for (const [key, row] of Object.entries(rows)) {
+        labels[key] = new Gtk.Label({css_classes: ['dim-label'], selectable: true});
+        row.add_suffix(labels[key]);
+        group.add(row);
+    }
+    const update = () => {
+        const status = readText(`${BATTERY}/status`);
+        if (status === null) {
+            group.visible = false;
+            return GLib.SOURCE_CONTINUE;
+        }
+        const now = readNumber(`${BATTERY}/charge_now`);
+        const full = readNumber(`${BATTERY}/charge_full`);
+        const design = readNumber(`${BATTERY}/charge_full_design`);
+        const online = readNumber('/sys/class/power_supply/ADP1/online') === 1;
+        const states = {
+            'Full': 'Fully charged',
+            'Charging': 'Charging',
+            'Discharging': 'On battery',
+            'Not charging': online ? 'On the charger, not charging (topped up)' : 'Not charging',
+        };
+        labels.state.label = states[status] ?? status;
+        labels.health.label = full && design
+            ? `${Math.round(full / design * 100)} %  (${(full / 1000).toFixed(0)} of ${(design / 1000).toFixed(0)} mAh)`
+            : '–';
+        labels.cycles.label = readText(`${BATTERY}/cycle_count`) ?? '–';
+        labels.charge.label = now !== null && full ? `${Math.min(100, Math.round(now / full * 100))} %` : '–';
+        return GLib.SOURCE_CONTINUE;
+    };
+    update();
+    const id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, update);
+    group.connect('destroy', () => GLib.source_remove(id));
+    return group;
+}
+
+function servicesGroup() {
+    const group = new Adw.PreferencesGroup({
+        title: 'Helpers',
+        description: 'The services that make this Mac\'s hardware work. Green = running.',
+    });
+    const system = Gio.DBus.system;
+    const session = Gio.DBus.session;
+    const entries = [];
+    for (const [unit, title, user] of SERVICES) {
+        if (!unitExists(unit, user))
+            continue;
+        const row = new Adw.ActionRow({title, subtitle: unit});
+        const label = new Gtk.Label({css_classes: ['dim-label']});
+        row.add_suffix(label);
+        group.add(row);
+        entries.push({unit, user, label});
+    }
+    const update = async () => {
+        for (const {unit, user, label} of entries) {
+            const state = await unitState(user ? session : system, unit);
+            const running = state === 'active';
+            label.label = running ? 'Running' : state[0].toUpperCase() + state.slice(1);
+            label.css_classes = running ? ['success'] : state === 'failed' ? ['error'] : ['dim-label'];
+        }
+    };
+    update().catch(logError);
+    const id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+        update().catch(logError);
+        return GLib.SOURCE_CONTINUE;
+    });
+    group.connect('destroy', () => GLib.source_remove(id));
+    return group;
+}
+
+// mbp-ac-idle: no screen dim or blank while on the charger (user service).
+function chargerIdleRow() {
+    const unit = 'mbp-ac-idle.service';
+    if (!unitExists(unit, true))
+        return null;
+    const row = new Adw.SwitchRow({
+        title: 'Keep the screen on while charging',
+        subtitle: 'No dimming or blanking on the charger; battery settings come back when unplugged',
+    });
+    const enabled = () => {
+        try {
+            const [, out] = GLib.spawn_command_line_sync(`systemctl --user is-enabled ${unit}`);
+            return new TextDecoder().decode(out).trim() === 'enabled';
+        } catch (e) {
+            return false;
+        }
+    };
+    row.active = enabled();
+    row.connect('notify::active', () => {
+        const verb = row.active ? 'enable' : 'disable';
+        try {
+            Gio.Subprocess.new(['systemctl', '--user', verb, '--now', unit], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            logError(e);
+        }
+    });
+    return row;
+}
+
+function cleaningGroup() {
+    const unit = 'mbp-clean-mode.service';
+    if (!unitExists(unit, false))
+        return null;
+    const group = new Adw.PreferencesGroup({
+        title: 'Cleaning mode',
+        description: 'Turns the keyboard and trackpad off so the Mac can be wiped. ' +
+            'Ends when you hold the button on the Touch Bar, or press Esc 5 times.',
+    });
+    const row = new Adw.ButtonRow({title: 'Start cleaning mode', start_icon_name: 'edit-clear-all-symbolic'});
+    row.connect('activated', () => {
+        Gio.DBus.system.call(SYSTEMD, MANAGER_PATH, MANAGER, 'StartUnit',
+            new GLib.Variant('(ss)', [unit, 'replace']), null, Gio.DBusCallFlags.NONE, 5000, null,
+            (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch (e) {
+                    logError(e, 'cleaning mode');
+                }
+            });
+    });
+    group.add(row);
+    return group;
+}
+
+function thisMacPage() {
+    const page = new Adw.PreferencesPage({title: 'This Mac', icon_name: 'computer-symbolic'});
+    page.add(batteryGroup());
+    const power = new Adw.PreferencesGroup({title: 'Power'});
+    const idle = chargerIdleRow();
+    if (idle) {
+        power.add(idle);
+        page.add(power);
+    }
+    const cleaning = cleaningGroup();
+    if (cleaning)
+        page.add(cleaning);
+    page.add(servicesGroup());
+    return page;
+}
+
+function errorPage(title, message) {
+    const page = new Adw.PreferencesPage({title, icon_name: 'dialog-warning-symbolic'});
+    const group = new Adw.PreferencesGroup();
+    group.add(new Adw.ActionRow({title: `${title} settings are not available`, subtitle: message}));
+    page.add(group);
+    return page;
+}
+
+class Tweaks {
+    constructor(app) {
+        this._app = app;
+        this._keep = [];       // GSettings objects must outlive their pages
+    }
+
+    async build() {
+        const entries = [];      // {section, page}
+        for (const {uuid, section} of EXTENSIONS) {
+            try {
+                const {settings, pages} = await extensionPages(uuid);
+                this._keep.push(settings);
+                for (const page of pages)
+                    entries.push({section, page});
+            } catch (e) {
+                logError(e, uuid);
+                entries.push({section, page: errorPage(section, e.message)});
+            }
+        }
+        entries.push({section: 'System', page: thisMacPage()});
+        this._window = this._makeWindow(entries);
+        this._window.present();
+    }
+
+    _makeWindow(entries) {
+        const window = new Adw.ApplicationWindow({
+            application: this._app,
+            title: 'MacBook Tweaks',
+            default_width: 900,
+            default_height: 720,
+            width_request: 360,
+            height_request: 300,
+        });
+
+        const list = new Gtk.ListBox({css_classes: ['navigation-sidebar']});
+        const sidebarPage = new Adw.NavigationPage({
+            title: 'MacBook Tweaks',
+            child: new Adw.ToolbarView({
+                content: new Gtk.ScrolledWindow({child: list, hscrollbar_policy: Gtk.PolicyType.NEVER}),
+            }),
+        });
+        sidebarPage.child.add_top_bar(new Adw.HeaderBar());
+
+        const contentView = new Adw.ToolbarView();
+        contentView.add_top_bar(new Adw.HeaderBar());
+        const contentPage = new Adw.NavigationPage({title: '', child: contentView});
+
+        const split = new Adw.NavigationSplitView({
+            sidebar: sidebarPage,
+            content: contentPage,
+            min_sidebar_width: 200,
+            max_sidebar_width: 260,
+        });
+
+        for (const {section, page} of entries) {
+            const row = new Gtk.ListBoxRow();
+            const box = new Gtk.Box({spacing: 12, margin_start: 6, margin_end: 6, margin_top: 6, margin_bottom: 6});
+            box.append(new Gtk.Image({icon_name: page.icon_name || 'emblem-system-symbolic'}));
+            box.append(new Gtk.Label({label: page.title, xalign: 0, hexpand: true}));
+            row.child = box;
+            row._entry = {section, page};
+            list.append(row);
+        }
+        list.set_header_func((row, before) => {
+            const section = row._entry.section;
+            if (before && before._entry.section === section) {
+                row.set_header(null);
+                return;
+            }
+            row.set_header(new Gtk.Label({
+                label: section,
+                xalign: 0,
+                css_classes: ['heading', 'dim-label'],
+                margin_start: 12,
+                margin_top: before ? 18 : 6,
+                margin_bottom: 6,
+            }));
+        });
+        list.connect('row-selected', (_list, row) => {
+            if (!row)
+                return;
+            const {section, page} = row._entry;
+            contentView.content = page;
+            contentPage.title = section === 'System' ? page.title : `${section}: ${page.title}`;
+            split.show_content = true;
+        });
+        list.select_row(list.get_row_at_index(0));
+
+        const breakpoint = new Adw.Breakpoint({condition: Adw.BreakpointCondition.parse('max-width: 600sp')});
+        breakpoint.add_setter(split, 'collapsed', true);
+        window.add_breakpoint(breakpoint);
+        window.content = split;
+        return window;
+    }
+}
+
+const app = new Adw.Application({application_id: APP_ID, flags: Gio.ApplicationFlags.DEFAULT_FLAGS});
+app.connect('activate', () => {
+    const open = app.get_active_window();
+    if (open) {
+        open.present();
+        return;
+    }
+    app.hold();
+    new Tweaks(app).build().catch(logError).finally(() => app.release());
+});
+app.run([System.programInvocationName, ...ARGV]);

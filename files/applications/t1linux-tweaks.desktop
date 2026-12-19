@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MacBook Tweaks
+Comment=Touch Bar, top bar, battery health and the helpers of this MacBook Pro
+Exec=/usr/local/sbin/mbp-tweaks
+Icon=computer
+Categories=Settings;HardwareSettings;
+Keywords=touchbar;touch bar;escape;esc;theme;notifications;status;top bar;watts;cpu;gpu;battery;cleaning;macbook;mac;t1;
+StartupWMClass=io.github.scenegore.t1linux.Tweaks

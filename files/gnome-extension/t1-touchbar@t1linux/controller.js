@@ -311,7 +311,7 @@ export class Controller {
 
     _onEvent(event) {
         if (this._cleaning.active) {
-            if (event.id === 'clean-exit' && (event.type === 'tap' || event.type === 'repeat'))
+            if (event.id === 'clean-exit' && event.type === 'repeat')
                 this._onCleanHold();
             return;
         }
@@ -330,8 +330,8 @@ export class Controller {
     }
 
     // Cleaning mode ends only on a ~1.5 s hold of its button, so wiping the
-    // Touch Bar does not end it. A hold sends a tap, then repeats from 350 ms
-    // every 90 ms; a gap means the finger left.
+    // Touch Bar does not end it. A hold repeats from 350 ms every 90 ms (a
+    // plain tap is ignored); a gap means the finger left.
     _onCleanHold() {
         const now = GLib.get_monotonic_time() / 1000;
         if (!this._cleanHold || now - this._cleanHold.last > 400)
@@ -387,16 +387,13 @@ export class Controller {
             items.push({id: 'clean-text', x, width: text.width, kind: 'label', style: 'none', tile: text.key});
         const now = GLib.get_monotonic_time() / 1000;
         const holding = this._cleanHold && now - this._cleanHold.last < 400;
-        // While held, the button turns grey and fills with the accent colour
-        // from the left; full = finished. Labels take no touches, so the fill
-        // and the text on top leave the button itself under the finger.
+        // While held, the daemon sweeps the accent colour across the button
+        // from left to right (its value); full = finished. The label on top
+        // takes no touches, so the button stays under the finger.
         const progress = holding ? Math.min(1, (now - this._cleanHold.start) / CLEAN_HOLD_MS) : 0;
         items.push({id: 'clean-exit', x: buttonX, width: buttonWidth, repeat: true,
-            style: holding ? 'plate' : 'accent'});
-        const fill = Math.round(buttonWidth * progress);
-        if (fill >= 12)
-            items.push({id: 'clean-fill', x: buttonX, width: fill, kind: 'label', style: 'accent'});
-        const label = this._text(holding ? 'Keep holding…' : 'Hold to finish', {weight: 'bold'});
+            style: 'plate', value: Math.round(progress * 1000)});
+        const label = this._text('Hold to finish', {weight: 'bold'});
         if (label) {
             items.push({
                 id: 'clean-exit-text', x: buttonX + Math.round((buttonWidth - label.width) / 2),
