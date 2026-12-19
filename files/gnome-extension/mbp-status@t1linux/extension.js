@@ -1,8 +1,11 @@
-// Top bar status: power draw, CPU, and which GPU is in use.
+// Top bar status: power draw, CPU, and which GPU is in use, plus a menu with
+// a system monitor (history graphs, fans, memory, battery health), per app
+// sound, keep awake, quick actions (cleaning mode, Bluetooth off while
+// asleep, clear clipboard, eject) and clipboard history.
 //
-// The panel shows the items switched on in the preferences; the menu always
-// shows every reading. Sensors live in sensors.js (sysfs only, never wakes
-// a sleeping dedicated GPU).
+// The panel shows the items switched on in the preferences, plus small icons
+// while the microphone is muted or keep awake is on. Sensors live in
+// sensors.js (sysfs only, never wakes a sleeping dedicated GPU).
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
@@ -14,6 +17,18 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {Sensors} from './sensors.js';
+import {History, Sparkline} from './graph.js';
+import {SoundSection} from './sound.js';
+import {KeepAwake, awakeIcon} from './awake.js';
+import {QuickActions} from './quick.js';
+import {ClipboardHistory} from './clipboard.js';
+
+const HISTORY = 60;   // samples per graph (2 min at the default 2 s)
+const GRAPHS = {
+    power: {max: null, color: [1.0, 0.75, 0.3]},
+    cpu: {max: 100, color: [0.42, 0.67, 1.0]},
+    temp: {max: 105, color: [1.0, 0.45, 0.4]},
+};
 
 const PANEL_ITEMS = ['power', 'cpu', 'temp', 'gpu'];
 const DETAIL_ROWS = [
@@ -21,8 +36,11 @@ const DETAIL_ROWS = [
     ['battery', 'Battery'],
     ['cpu', 'CPU'],
     ['temp', 'CPU temperature'],
+    ['fans', 'Fans'],
+    ['memory', 'Memory'],
     ['igpu', 'Integrated GPU'],
     ['dgpu', 'Dedicated GPU'],
+    ['health', 'Battery health'],
 ];
 const SETTING_KEYS = [
     'show-power', 'show-battery-percent', 'show-cpu', 'show-cpu-temp',
@@ -53,25 +71,63 @@ export default class MbpStatusExtension extends Extension {
             this._labels[key] = label;
             box.add_child(label);
         }
+        this._micIcon = new St.Icon({
+            icon_name: 'microphone-disabled-symbolic', style_class: 'system-status-icon mbp-status-mic', visible: false,
+        });
+        this._awakeIcon = new St.Icon({gicon: awakeIcon(true), style_class: 'system-status-icon', visible: false});
+        box.add_child(this._micIcon);
+        box.add_child(this._awakeIcon);
         this._button.add_child(box);
 
+        const menu = this._button.menu;
+        this._history = {};
         this._details = {};
         for (const [key, title] of DETAIL_ROWS) {
             const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
             item.add_child(new St.Label({text: title, x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+            if (GRAPHS[key]) {
+                this._history[key] = new History(HISTORY);
+                const graph = new Sparkline({history: this._history[key], ...GRAPHS[key]});
+                graph.y_align = Clutter.ActorAlign.CENTER;
+                item.add_child(graph);
+                this._history[key].graph = graph;
+            }
             const value = new St.Label({style_class: 'mbp-status-detail-value', y_align: Clutter.ActorAlign.CENTER});
             item.add_child(value);
             this._details[key] = {item, value};
-            this._button.menu.addMenuItem(item);
+            menu.addMenuItem(item);
         }
-        this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._button.menu.addAction('Status Bar Settings', () => this.openPreferences());
+
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._sound = new SoundSection(menu, muted => {
+            this._micIcon.visible = muted && this._settings.get_boolean('show-mic-muted');
+        });
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._awake = new KeepAwake(menu, this._settings, () => {
+            if (this._awakeIcon)
+                this._awakeIcon.visible = this._awake?.active ?? false;
+        });
+        this._awakeIcon.visible = this._awake.active;
+        this._clipboardHistory = new ClipboardHistory(menu, this._settings);
+        this._quick = new QuickActions(menu, this._settings, this._clipboardHistory);
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Status Bar Settings', () => this.openPreferences());
+        menu.connectObject('open-state-changed', (_m, open) => {
+            if (!open)
+                return;
+            this._sound.refresh();
+            for (const h of Object.values(this._history))
+                h.graph.queue_repaint();
+        }, this);
 
         Main.panel.addToStatusArea(this.uuid, this._button, 0, 'right');
 
         this._settingsIds = SETTING_KEYS.map(key =>
             this._settings.connect(`changed::${key}`, () => this._render()));
         this._settingsIds.push(this._settings.connect('changed::interval', () => this._startTimer()));
+        this._settingsIds.push(this._settings.connect('changed::show-mic-muted', () => {
+            this._micIcon.visible = this._sound.micMuted && this._settings.get_boolean('show-mic-muted');
+        }));
 
         this._update();
         this._startTimer();
@@ -79,6 +135,11 @@ export default class MbpStatusExtension extends Extension {
 
     disable() {
         this._stopTimer();
+        this._quick?.destroy();
+        this._clipboardHistory?.destroy();
+        this._awake?.destroy();
+        this._sound?.destroy();
+        this._quick = this._clipboardHistory = this._awake = this._sound = null;
         for (const id of this._settingsIds ?? [])
             this._settings.disconnect(id);
         this._settingsIds = null;
@@ -86,6 +147,8 @@ export default class MbpStatusExtension extends Extension {
         this._button = null;
         this._labels = null;
         this._details = null;
+        this._history = null;
+        this._micIcon = this._awakeIcon = null;
         this._sensors = null;
         this._settings = null;
         this._reading = null;
@@ -112,6 +175,14 @@ export default class MbpStatusExtension extends Extension {
         } catch (e) {
             logError(e, 'mbp-status: reading sensors');
             return;
+        }
+        const r = this._reading;
+        const power = r.power?.state === 'discharging' || r.power?.state === 'charging' ? r.power.watts : null;
+        for (const [key, value] of [['power', power], ['cpu', r.cpu], ['temp', r.cpuTemp]]) {
+            const h = this._history[key];
+            h.push(value);
+            if (this._button.menu.isOpen)
+                h.graph.queue_repaint();
         }
         this._render();
     }
@@ -211,6 +282,18 @@ export default class MbpStatusExtension extends Extension {
             const mhz = r.igpu.mhz ? ` · ${r.igpu.mhz} MHz` : '';
             show('igpu', `${percent(r.igpu.busy)} busy${mhz}`);
         }
+
+        show('fans', r.fans?.length
+            ? r.fans.map(f => `${Math.round(f.rpm)}`).join(' / ') + ' rpm'
+            : null);
+        const gb = bytes => (bytes / 1024 ** 3).toFixed(1);
+        show('memory', r.memory
+            ? `${gb(r.memory.used)} / ${gb(r.memory.total)} GB` +
+              (r.memory.swapUsed > 64 * 1024 ** 2 ? ` · swap ${gb(r.memory.swapUsed)} GB` : '')
+            : null);
+        show('health', r.health && r.health.percent !== null
+            ? `${Math.round(r.health.percent)}%` + (r.health.cycles !== null ? ` · ${r.health.cycles} cycles` : '')
+            : null);
 
         if (!r.dgpu)
             show('dgpu', null);

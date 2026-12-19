@@ -35,6 +35,45 @@
       <default>true</default>
       <summary>Colour the GPU label while the dedicated GPU is awake</summary>
     </key>
+    <key name="show-mic-muted" type="b">
+      <default>true</default>
+      <summary>Show a crossed-out microphone in the top bar while the microphone is muted</summary>
+    </key>
+    <key name="awake-while-charging" type="b">
+      <default>false</default>
+      <summary>Keep awake while charging</summary>
+    </key>
+    <key name="awake-while-external-display" type="b">
+      <default>false</default>
+      <summary>Keep awake while an external display is connected</summary>
+    </key>
+    <key name="bluetooth-off-on-sleep" type="b">
+      <default>false</default>
+      <summary>Switch Bluetooth off while asleep</summary>
+      <description>Turned back on after waking, only if it was on before.</description>
+    </key>
+    <key name="clipboard-history" type="b">
+      <default>true</default>
+      <summary>Keep a clipboard history</summary>
+      <description>In memory only; pinned text is kept in these settings.</description>
+    </key>
+    <key name="clipboard-size" type="i">
+      <range min="5" max="500"/>
+      <default>50</default>
+      <summary>Entries kept in the clipboard history (pinned ones extra)</summary>
+    </key>
+    <key name="clipboard-pins" type="as">
+      <default>[]</default>
+      <summary>Pinned clipboard text</summary>
+    </key>
+    <key name="clipboard-shortcut" type="as">
+      <default><![CDATA[['<Super><Shift>v']]]></default>
+      <summary>Shortcut that opens the clipboard history</summary>
+    </key>
+    <key name="clipboard-paste" type="b">
+      <default>true</default>
+      <summary>Paste the chosen entry into the focused window</summary>
+    </key>
     <key name="interval" type="i">
       <range min="1" max="10"/>
       <default>2</default>

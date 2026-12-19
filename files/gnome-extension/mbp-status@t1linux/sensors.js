@@ -110,6 +110,7 @@ export class Sensors {
         this._battery = battery;
         this._mains = mains;
         this._coretemp = findHwmon('coretemp') ?? findHwmon('k10temp');
+        this._smc = findHwmon('applesmc');
         const {integrated, discrete} = findGpus();
         this._igpu = integrated;
         this._dgpu = discrete;
@@ -131,6 +132,58 @@ export class Sensors {
             cpuTemp: this._sampleCpuTemp(),
             igpu: this._sampleIntegrated(now),
             dgpu: this._sampleDiscrete(),
+            fans: this._sampleFans(),
+            memory: this._sampleMemory(),
+            health: this._sampleHealth(),
+        };
+    }
+
+    // Fan speeds from the Apple SMC (rpm, with the SMC's min/max).
+    _sampleFans() {
+        if (!this._smc)
+            return [];
+        const fans = [];
+        for (let i = 1; i <= 4; i++) {
+            const rpm = readNumber(`${this._smc}/fan${i}_input`);
+            if (rpm === null)
+                break;
+            fans.push({
+                label: readText(`${this._smc}/fan${i}_label`) || `Fan ${i}`,
+                rpm,
+                min: readNumber(`${this._smc}/fan${i}_min`),
+                max: readNumber(`${this._smc}/fan${i}_max`),
+            });
+        }
+        return fans;
+    }
+
+    // Used memory = total - available (like `free`), in bytes.
+    _sampleMemory() {
+        const text = readText('/proc/meminfo');
+        if (!text)
+            return null;
+        const kb = key => Number(new RegExp(`^${key}:\\s+(\\d+)`, 'm').exec(text)?.[1] ?? NaN) * 1024;
+        const total = kb('MemTotal');
+        const available = kb('MemAvailable');
+        const swapTotal = kb('SwapTotal');
+        const swapFree = kb('SwapFree');
+        if (!Number.isFinite(total) || !Number.isFinite(available))
+            return null;
+        return {
+            total, used: total - available,
+            swapUsed: Number.isFinite(swapTotal) && Number.isFinite(swapFree) ? swapTotal - swapFree : null,
+        };
+    }
+
+    // Battery wear: full charge vs design, and the cycle count.
+    _sampleHealth() {
+        if (!this._battery)
+            return null;
+        const full = readNumber(`${this._battery}/charge_full`) ?? readNumber(`${this._battery}/energy_full`);
+        const design = readNumber(`${this._battery}/charge_full_design`) ?? readNumber(`${this._battery}/energy_full_design`);
+        return {
+            percent: full && design ? clampPercent(100 * full / design) : null,
+            cycles: readNumber(`${this._battery}/cycle_count`),
         };
     }
 
