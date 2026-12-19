@@ -166,7 +166,6 @@ export class Controller {
         this._nowPlaying = new NowPlaying(() => this._queueRender());
         this._charger = new ChargerFlash(() => this._queueRender());
         this._cleaning = new CleaningMode(() => this._queueRender());
-        this._cleanHold = null;
         this._notifications = new NotificationWatcher(() => this._queueRender());
         this._notifications.available = () =>
             !!this._hello && this._settings.get_string('notification-style') !== 'off';
@@ -203,7 +202,6 @@ export class Controller {
         this._system.destroy();
         this._nowPlaying.stop();
         this._charger.stop();
-        this._stopCleanHoldTick();
         this._cleaning.destroy();
         this._notifications.stop();
         this._fkeys.destroy();
@@ -311,8 +309,9 @@ export class Controller {
 
     _onEvent(event) {
         if (this._cleaning.active) {
-            if (event.id === 'clean-exit' && event.type === 'repeat')
-                this._onCleanHold();
+            // The daemon sends this tap only after a full hold.
+            if (event.id === 'clean-exit' && event.type === 'tap')
+                this._cleaning.stop();
             return;
         }
         switch (event.type) {
@@ -326,43 +325,6 @@ export class Controller {
         case 'drag':
             this._onDrag(event);
             break;
-        }
-    }
-
-    // Cleaning mode ends only on a ~1.5 s hold of its button, so wiping the
-    // Touch Bar does not end it. A hold repeats from 350 ms every 90 ms (a
-    // plain tap is ignored); a gap means the finger left.
-    _onCleanHold() {
-        const now = GLib.get_monotonic_time() / 1000;
-        if (!this._cleanHold || now - this._cleanHold.last > 400)
-            this._cleanHold = {start: now, last: now};
-        this._cleanHold.last = now;
-        if (now - this._cleanHold.start >= CLEAN_HOLD_MS) {
-            this._stopCleanHoldTick();
-            this._cleanHold = null;
-            this._cleaning.stop();
-            return;
-        }
-        // Repeats come every 90 ms; a 40 ms tick keeps the fill smooth and
-        // empties it once the finger has been off for 400 ms.
-        if (!this._cleanHoldTick) {
-            this._cleanHoldTick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
-                const held = this._cleanHold &&
-                    GLib.get_monotonic_time() / 1000 - this._cleanHold.last < 400;
-                this._queueRender();
-                if (held)
-                    return GLib.SOURCE_CONTINUE;
-                this._cleanHoldTick = 0;
-                return GLib.SOURCE_REMOVE;
-            });
-        }
-        this._queueRender();
-    }
-
-    _stopCleanHoldTick() {
-        if (this._cleanHoldTick) {
-            GLib.source_remove(this._cleanHoldTick);
-            this._cleanHoldTick = 0;
         }
     }
 
@@ -385,14 +347,12 @@ export class Controller {
             {maxWidth: buttonX - GROUP_GAP - x - 16});
         if (text)
             items.push({id: 'clean-text', x, width: text.width, kind: 'label', style: 'none', tile: text.key});
-        const now = GLib.get_monotonic_time() / 1000;
-        const holding = this._cleanHold && now - this._cleanHold.last < 400;
-        // While held, the daemon sweeps the accent colour across the button
-        // from left to right (its value); full = finished. The label on top
-        // takes no touches, so the button stays under the finger.
-        const progress = holding ? Math.min(1, (now - this._cleanHold.start) / CLEAN_HOLD_MS) : 0;
-        items.push({id: 'clean-exit', x: buttonX, width: buttonWidth, repeat: true,
-            style: 'plate', value: Math.round(progress * 1000)});
+        // Cleaning mode ends only on a hold, so wiping the Touch Bar does not
+        // end it. The daemon sweeps the accent colour across the button from
+        // the moment of touch and sends one tap when full; plain taps do
+        // nothing. The label on top takes no touches.
+        items.push({id: 'clean-exit', x: buttonX, width: buttonWidth,
+            style: 'plate', hold: CLEAN_HOLD_MS});
         const label = this._text('Hold to finish', {weight: 'bold'});
         if (label) {
             items.push({
