@@ -30,6 +30,7 @@ import {applyKeyboard} from './keyboard.js';
 import {NotificationWatcher} from './notifications.js';
 import {NowPlaying} from './nowplaying.js';
 import {ChargerFlash} from './charger.js';
+import {CleaningMode} from './clean.js';
 import {Presence} from './presence.js';
 import {SceneLink} from './link.js';
 import {SystemControls} from './system.js';
@@ -61,6 +62,7 @@ const NOTIFICATION_CLOSE = 64;
 const DRAGGED_SLIDER_TIMEOUT_MS = 700;
 const STRIP_FROM_FKEYS_TIMEOUT_MS = 10000;
 const RENDER_COALESCE_MS = 16;
+const CLEAN_HOLD_MS = 1500;
 
 const KEYBOARD_KEYS = ['keyboard-escape', 'grave-to-lsgt'];
 const THEME_KEYS = ['theme', 'accent-color', 'corner-style', 'icon-set'];
@@ -104,13 +106,35 @@ const CATALOG = {
     'overview': {symbol: 'mission-control', icon: 'focus-windows-symbolic', tap: c => c._system.toggleOverview()},
     'apps': {symbol: 'launchpad', icon: 'view-app-grid-symbolic', tap: c => c._system.showApps()},
     'settings': {icon: 'emblem-system-symbolic', tap: c => c._system.openSettings()},
+    'clean': {icon: ['edit-clear-all-symbolic', 'edit-clear-symbolic'], tap: c => c._cleaning.start()},
     // expanded strip and sliders
-    'brightness-down': {symbol: 'sun-small', icon: 'display-brightness-symbolic', tap: c => c._system.stepBrightness(false)},
-    'brightness-up': {symbol: 'sun-large', icon: 'display-brightness-symbolic', tap: c => c._system.stepBrightness(true)},
-    'keyboard-down': {symbol: 'keyboard-low', icon: 'keyboard-brightness-symbolic', tap: c => c._system.stepKeyboard(false)},
-    'keyboard-up': {symbol: 'keyboard-high', icon: 'keyboard-brightness-symbolic', tap: c => c._system.stepKeyboard(true)},
-    'volume-down': {symbol: 'speaker-1', icon: 'audio-volume-low-symbolic', tap: c => c._system.stepVolume(false)},
-    'volume-up': {symbol: 'speaker-3', icon: 'audio-volume-high-symbolic', tap: c => c._system.stepVolume(true)},
+    // Down/up pairs: distinct low/high icons (first one the theme has); a
+    // theme missing either half uses the renderer's symbols for both, so a
+    // pair never shows the same icon twice or mixes two styles.
+    'brightness-down': {
+        symbol: 'sun-small', pair: 'brightness-up', tap: c => c._system.stepBrightness(false),
+        icon: ['display-brightness-low-symbolic', 'brightness-low-symbolic', 'low-brightness-symbolic'],
+    },
+    'brightness-up': {
+        symbol: 'sun-large', pair: 'brightness-down', tap: c => c._system.stepBrightness(true),
+        icon: ['display-brightness-high-symbolic', 'brightness-high-symbolic', 'high-brightness-symbolic'],
+    },
+    'keyboard-down': {
+        symbol: 'keyboard-low', pair: 'keyboard-up', tap: c => c._system.stepKeyboard(false),
+        icon: ['keyboard-brightness-low-symbolic', 'keyboard-brightness-medium-symbolic'],
+    },
+    'keyboard-up': {
+        symbol: 'keyboard-high', pair: 'keyboard-down', tap: c => c._system.stepKeyboard(true),
+        icon: ['keyboard-brightness-high-symbolic'],
+    },
+    'volume-down': {
+        symbol: 'speaker-1', pair: 'volume-up', tap: c => c._system.stepVolume(false),
+        icon: ['audio-volume-low-symbolic'],
+    },
+    'volume-up': {
+        symbol: 'speaker-3', pair: 'volume-down', tap: c => c._system.stepVolume(true),
+        icon: ['audio-volume-high-symbolic'],
+    },
 };
 
 const value = (v, c) => typeof v === 'function' ? v(c) : v;
@@ -141,6 +165,8 @@ export class Controller {
         this._system = new SystemControls(() => this._queueRender());
         this._nowPlaying = new NowPlaying(() => this._queueRender());
         this._charger = new ChargerFlash(() => this._queueRender());
+        this._cleaning = new CleaningMode(() => this._queueRender());
+        this._cleanHold = null;
         this._notifications = new NotificationWatcher(() => this._queueRender());
         this._notifications.available = () =>
             !!this._hello && this._settings.get_string('notification-style') !== 'off';
@@ -177,6 +203,7 @@ export class Controller {
         this._system.destroy();
         this._nowPlaying.stop();
         this._charger.stop();
+        this._cleaning.destroy();
         this._notifications.stop();
         this._fkeys.destroy();
         this._presence.stop();
@@ -282,6 +309,11 @@ export class Controller {
     // ---- input
 
     _onEvent(event) {
+        if (this._cleaning.active) {
+            if (event.id === 'clean-exit' && (event.type === 'tap' || event.type === 'repeat'))
+                this._onCleanHold();
+            return;
+        }
         switch (event.type) {
         case 'tap':
         case 'repeat':
@@ -294,6 +326,53 @@ export class Controller {
             this._onDrag(event);
             break;
         }
+    }
+
+    // Cleaning mode ends only on a ~1.5 s hold of its button, so wiping the
+    // Touch Bar does not end it. A hold sends a tap, then repeats from 350 ms
+    // every 90 ms; a gap means the finger left.
+    _onCleanHold() {
+        const now = GLib.get_monotonic_time() / 1000;
+        if (!this._cleanHold || now - this._cleanHold.last > 400)
+            this._cleanHold = {start: now, last: now};
+        this._cleanHold.last = now;
+        if (now - this._cleanHold.start >= CLEAN_HOLD_MS) {
+            this._cleanHold = null;
+            this._cleaning.stop();
+            return;
+        }
+        this._queueRender();
+    }
+
+    _cleaningScene() {
+        const {width} = this._hello;
+        const start = EDGE_GAP;
+        const buttonWidth = 220;
+        const buttonX = width - EDGE_GAP - buttonWidth;
+        const items = [{id: 'clean-plate', x: start, width: buttonX - GROUP_GAP - start, kind: 'label'}];
+        let x = start + 16;
+        const look = this._icons.resolve({icon: 'system-lock-screen-symbolic'}, ICON_SIZE);
+        const tile = look?.path
+            ? this._tiles.icon(look.path, ICON_SIZE, look.symbolic ? this._themeNow().accent : null)
+            : null;
+        if (tile) {
+            items.push({id: 'clean-icon', x, width: 48, kind: 'label', style: 'none', tile});
+            x += 60;
+        }
+        const left = this._cleaning.secondsLeft;
+        const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+        const text = this._text(`Cleaning: keys and trackpad off  ·  Esc ×5 also ends  ·  ${clock}`,
+            {maxWidth: buttonX - GROUP_GAP - x - 16});
+        if (text)
+            items.push({id: 'clean-text', x, width: text.width, kind: 'label', style: 'none', tile: text.key});
+        const holding = this._cleanHold &&
+            GLib.get_monotonic_time() / 1000 - this._cleanHold.last < 400;
+        const label = this._text(holding ? 'Keep holding…' : 'Hold to finish', {weight: 'bold'});
+        items.push({
+            id: 'clean-exit', x: buttonX, width: buttonWidth, repeat: true, style: 'accent',
+            ...label ? {tile: label.key} : {},
+        });
+        return items;
     }
 
     _onTap(id, repeat) {
@@ -409,7 +488,10 @@ export class Controller {
         const def = CATALOG[name];
         if (!def)
             return {};
-        const look = this._icons.resolve({symbol: value(def.symbol, this), icon: value(def.icon, this)}, ICON_SIZE);
+        const symbol = value(def.symbol, this);
+        if (def.pair && !this._icons.findAny(CATALOG[def.pair].icon, ICON_SIZE))
+            return symbol ? {symbol} : {};
+        const look = this._icons.resolve({symbol, icon: value(def.icon, this)}, ICON_SIZE);
         if (!look)
             return {};
         if (look.symbol)
@@ -496,7 +578,9 @@ export class Controller {
         let items;
         const style = this._settings.get_string('notification-style');
         const current = this._notifications.current;
-        if (current && style === 'fullwidth' && !this._sliderTarget())
+        if (this._cleaning.active)
+            items = this._cleaningScene();
+        else if (current && style === 'fullwidth' && !this._sliderTarget())
             items = this._fullwidthNotification(current);
         else if (this._mode === 'expanded')
             items = this._expanded();
@@ -513,7 +597,7 @@ export class Controller {
         const message = {
             type: 'scene', items, theme: this._themeNow().wire,
             ...wake ? {wake: true} : {},
-            ...this._showEscape() ? {} : {escape: false},
+            ...this._showEscape() && !this._cleaning.active ? {} : {escape: false},
         };
         this._link.send(message);
     }

@@ -1,0 +1,11 @@
+[Unit]
+Description=MBP: cleaning mode (keyboard and trackpad ignored while wiping)
+Documentation=https://github.com/scenegore/t1linux
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/mbp-clean-mode
+# The input always comes back, even if the desktop side never stops us.
+RuntimeMaxSec=185
+TimeoutStopSec=3
+KillMode=mixed

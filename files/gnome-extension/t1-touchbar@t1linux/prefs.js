@@ -62,6 +62,7 @@ const STRIP_BUTTONS = [
     ['mic-mute', 'Microphone mute', 'microphone-sensitivity-muted-symbolic'],
     ['overview', 'Activities overview', 'focus-windows-symbolic'],
     ['apps', 'App grid', 'view-app-grid-symbolic'],
+    ['clean', 'Cleaning mode', 'edit-clear-all-symbolic'],
     ['settings', 'Settings', 'emblem-system-symbolic'],
 ];
 

@@ -35,7 +35,7 @@
     <key name="strip-buttons" type="as">
       <default>['brightness', 'volume', 'mute']</default>
       <summary>Buttons in the collapsed Control Strip, left to right</summary>
-      <description>Any of: mute, volume, brightness, play-pause, previous, next, screenshot, lock, do-not-disturb, night-light, mic-mute, overview, apps, settings. volume and brightness open sliders.</description>
+      <description>Any of: mute, volume, brightness, play-pause, previous, next, screenshot, lock, do-not-disturb, night-light, mic-mute, overview, apps, settings, clean. volume and brightness open sliders.</description>
     </key>
     <key name="now-playing" type="b">
       <default>true</default>
