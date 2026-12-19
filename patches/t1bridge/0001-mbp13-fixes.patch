@@ -9404,3 +9404,293 @@
      fn rendering_draws_plates_and_glyphs() {
          let mut view = StripView::default();
          view.set_scene(Some(&scene(1, vec![item("a", 200, 100)])), ms(0));
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -1076,10 +1076,12 @@
+                     frame.clear(scene.theme.background);
+                 }
+                 let finger = self.input.slider_finger();
++                let hold = self.input.hold_progress(self.now);
+                 self.view.render(
+                     &mut frame,
+                     self.now,
+                     finger.as_ref().map(|(id, value)| (&**id, *value)),
++                    hold.as_ref().map(|(id, progress)| (&**id, *progress)),
+                 );
+             }
+             (scene, _) => self
+@@ -1259,6 +1261,14 @@
+                 self.dispatch(action, connection, provider)?;
+             }
+         }
++        // Downstream: hold-to-confirm items fill locally every frame and
++        // send one tap when full.
++        if !self.panel_dark() && self.input.hold_progress(now).is_some() {
++            self.dirty = true;
++            if let Some(StockAction::Scene(hit)) = self.input.take_hold(now) {
++                self.scene_tap(hit, false, connection, provider)?;
++            }
++        }
+         if self.scene.is_none()
+             && let Some(local) = self.local.as_mut()
+         {
+@@ -1510,6 +1520,8 @@
+     pressed: Option<StockAction>,
+     repeat: Option<RepeatState>,
+     suppress_tap: Option<StockAction>,
++    /// Downstream: when the current press began, for hold-to-confirm items.
++    pressed_at: Duration,
+     scene: Option<Arc<Scene>>,
+     tracking: Option<Tracking>,
+     events: Vec<LinkEvent>,
+@@ -1547,6 +1559,7 @@
+             pressed: None,
+             repeat: None,
+             suppress_tap: None,
++            pressed_at: Duration::ZERO,
+             scene: None,
+             tracking: None,
+             events: Vec::new(),
+@@ -1590,7 +1603,41 @@
+         self.pressed = pressed;
+         self.repeat = repeat;
+         self.suppress_tap = suppress_tap;
++        // Downstream: a held button that is gone from the new scene ends the
++        // touch, so lifting the finger cannot tap whatever is now under it.
++        let stale = matches!(pressed, Some(StockAction::Scene(hit))
++            if scene.as_ref().is_none_or(|scene| scene.generation != hit.generation));
+         self.scene = scene;
++        if stale {
++            self.cancel_touches();
++        }
++    }
++
++    /// Downstream: the hold-to-confirm item under the finger and how far
++    /// its hold has run (0..=1).
++    fn hold_progress(&self, now: Duration) -> Option<(Arc<str>, f32)> {
++        if self.wait_for_touch_release {
++            return None;
++        }
++        let item = self.scene_item(self.pressed?)?;
++        if item.hold == 0 {
++            return None;
++        }
++        let held = now.saturating_sub(self.pressed_at).as_secs_f32();
++        let progress = (held * 1000.0 / f32::from(item.hold)).min(1.0);
++        Some((Arc::clone(&item.id), progress))
++    }
++
++    /// Downstream: a hold-to-confirm item held long enough. The touch then
++    /// ends, so the release taps nothing.
++    fn take_hold(&mut self, now: Duration) -> Option<StockAction> {
++        let action = self.pressed?;
++        let (_, progress) = self.hold_progress(now)?;
++        if progress < 1.0 {
++            return None;
++        }
++        self.cancel_touches();
++        Some(action)
+     }
+ 
+     fn take_events(&mut self) -> Vec<LinkEvent> {
+@@ -1787,6 +1834,7 @@
+             .and_then(|contact| self.hit_at(*contact));
+         redraw |= self.pressed != pressed;
+         if self.pressed != pressed {
++            self.pressed_at = now;
+             if pressed.is_none()
+                 && let Some(repeat) = self.repeat
+                 && repeat.fired
+@@ -1847,7 +1895,7 @@
+             };
+             let Some(action) = tapped.filter(|action| {
+                 self.scene_item(*action)
+-                    .is_none_or(|item| item.kind == ItemKind::Button)
++                    .is_none_or(|item| item.kind == ItemKind::Button && item.hold == 0)
+             }) else {
+                 continue;
+             };
+@@ -2349,7 +2397,68 @@
+             r#"{"type":"scene","items":[{"id":"other","x":200,"width":100}]}"#,
+         );
+         session.input.set_scene(Some(Arc::clone(&third)));
+-        assert!(session.input.scene_item(session.input.pressed.expect("pressed")).is_none());
++        assert_eq!(session.input.pressed, None);
++        assert!(session.input.repeat.is_none());
++    }
++
++    #[test]
++    fn hold_button_ignores_taps_fires_once_full_and_its_release_taps_nothing() {
++        let mut decoder = crate::scene::SceneDecoder::new(0, 130, 20);
++        let mut decode = |line: &str| match decoder.decode(line.as_bytes()).expect("scene") {
++            crate::scene::SceneUpdate::Scene(scene) => scene,
++            _ => panic!("not a scene"),
++        };
++        let held = decode(r#"{"type":"scene","items":[{"id":"done","x":60,"width":60,"hold":1500}]}"#);
++        let after = decode(r#"{"type":"scene","items":[{"id":"other","x":60,"width":60}]}"#);
++        let ms = Duration::from_millis;
++        let mut interpreter = new_interpreter();
++        interpreter.set_scene(Some(Arc::clone(&held)));
++        let finger = contact(1, 90, 10);
++
++        interpreter.ingest_at(&input(0, false, vec![finger]), None, ms(0)).unwrap();
++        let released = interpreter
++            .ingest_at(&input(100_000_000, false, vec![]), None, ms(100))
++            .unwrap();
++        assert!(released.actions.is_empty(), "a tap does not confirm");
++
++        interpreter
++            .ingest_at(&input(200_000_000, false, vec![finger]), None, ms(200))
++            .unwrap();
++        let (id, progress) = interpreter.hold_progress(ms(950)).expect("progress");
++        assert_eq!(&*id, "done");
++        assert!((progress - 0.5).abs() < 0.01, "progress starts at the touch");
++        assert_eq!(interpreter.take_hold(ms(1699)), None);
++        let fired = interpreter.take_hold(ms(1700)).expect("fires when full");
++        assert_eq!(fired, StockAction::Scene(held.hit(90.0, 10.0).expect("hit")));
++        assert_eq!(interpreter.take_hold(ms(1800)), None, "fires once");
++
++        interpreter.set_scene(Some(Arc::clone(&after)));
++        let released = interpreter
++            .ingest_at(&input(1_900_000_000, false, vec![]), None, ms(1900))
++            .unwrap();
++        assert!(released.actions.is_empty(), "release taps nothing new");
++    }
++
++    #[test]
++    fn a_pressed_button_that_leaves_the_scene_taps_nothing_on_release() {
++        let mut decoder = crate::scene::SceneDecoder::new(0, 130, 20);
++        let mut decode = |line: &str| match decoder.decode(line.as_bytes()).expect("scene") {
++            crate::scene::SceneUpdate::Scene(scene) => scene,
++            _ => panic!("not a scene"),
++        };
++        let first = decode(r#"{"type":"scene","items":[{"id":"a","x":60,"width":60}]}"#);
++        let second = decode(r#"{"type":"scene","items":[{"id":"b","x":60,"width":60}]}"#);
++        let mut interpreter = new_interpreter();
++        interpreter.set_scene(Some(first));
++        let finger = contact(1, 90, 10);
++        interpreter
++            .ingest_at(&input(0, false, vec![finger]), None, Duration::ZERO)
++            .unwrap();
++        interpreter.set_scene(Some(second));
++        let released = interpreter
++            .ingest_at(&input(50_000_000, false, vec![]), None, Duration::from_millis(50))
++            .unwrap();
++        assert!(released.actions.is_empty());
+     }
+ 
+     #[test]
+--- a/crates/t1-touchbar/src/local_strip.rs
++++ b/crates/t1-touchbar/src/local_strip.rs
+@@ -438,6 +438,7 @@
+             enabled: true,
+             repeat: false,
+             draggable: false,
++            hold: 0,
+             value: 0,
+         }
+     }
+--- a/crates/t1-touchbar/src/scene.rs
++++ b/crates/t1-touchbar/src/scene.rs
+@@ -69,6 +69,9 @@
+     pub repeat: bool,
+     pub draggable: bool,
+     pub value: u16,
++    /// Downstream: a hold-to-confirm button. Taps are ignored; after this
++    /// many milliseconds held it sends one tap, drawing the progress itself.
++    pub hold: u16,
+ }
+ 
+ /// One immutable desktop scene. `generation` changes with every scene so a
+@@ -170,6 +173,8 @@
+     draggable: bool,
+     #[serde(default)]
+     value: u16,
++    #[serde(default)]
++    hold: u16,
+ }
+ 
+ fn default_kind() -> String {
+@@ -367,6 +372,7 @@
+             repeat: item.repeat,
+             draggable: item.draggable,
+             value: item.value.min(SLIDER_MAX),
++            hold: item.hold,
+         })
+     }
+ }
+--- a/crates/t1-touchbar/src/strip_view.rs
++++ b/crates/t1-touchbar/src/strip_view.rs
+@@ -293,7 +293,14 @@
+ 
+     /// Draws every visual. `finger` overrides the value of the slider the
+     /// finger is on, so the knob follows the finger without a round trip.
+-    pub fn render(&self, frame: &mut Xrgb8888Frame<'_>, now: Duration, finger: Option<(&str, u16)>) {
++    /// `hold` gives a hold-to-confirm button's progress (0..=1) the same way.
++    pub fn render(
++        &self,
++        frame: &mut Xrgb8888Frame<'_>,
++        now: Duration,
++        finger: Option<(&str, u16)>,
++        hold: Option<(&str, f32)>,
++    ) {
+         let theme = &self.theme;
+         for visual in &self.visuals {
+             let alpha = visual.alpha(now);
+@@ -311,7 +318,11 @@
+                     draw_slider(frame, theme, bounds, value, alpha);
+                 }
+                 ItemKind::Button | ItemKind::Label => {
+-                    draw_button(frame, theme, visual, bounds, alpha, now);
++                    let fraction = match hold {
++                        Some((id, progress)) if id == &*item.id && !visual.leaving => progress,
++                        _ => visual.value(now) / f32::from(SLIDER_MAX),
++                    };
++                    draw_button(frame, theme, visual, bounds, alpha, fraction);
+                 }
+             }
+         }
+@@ -324,7 +335,7 @@
+     visual: &Visual,
+     bounds: RectF,
+     alpha: f32,
+-    now: Duration,
++    fraction: f32,
+ ) {
+     let item = &visual.item;
+     let scale = scale_of(bounds);
+@@ -341,7 +352,7 @@
+             draw_plate(frame, theme, bounds, item.join_left, item.join_right, color, alpha);
+             // Downstream: a button with a value shows it as a fill that
+             // sweeps from the left edge (a hold-to-confirm progress).
+-            let fraction = (visual.value(now) / f32::from(SLIDER_MAX)).clamp(0.0, 1.0);
++            let fraction = fraction.clamp(0.0, 1.0);
+             if item.kind == ItemKind::Button && fraction > 0.0 {
+                 let fill = if item.style == ItemStyle::Plate {
+                     theme.accent
+@@ -493,6 +504,7 @@
+             enabled: true,
+             repeat: false,
+             draggable: false,
++            hold: 0,
+             value: 0,
+         }
+     }
+@@ -591,7 +603,7 @@
+         view.set_scene(Some(&scene(1, vec![button])), ms(0));
+         let mut pixels = vec![0_u8; 2_170 * 60 * 4];
+         let mut frame = Xrgb8888Frame::new(2_170, 60, 2_170 * 4, &mut pixels).unwrap();
+-        view.render(&mut frame, ms(0), None);
++        view.render(&mut frame, ms(0), None, None);
+         let accent = Theme::default().accent;
+         let at = |x: usize| {
+             let offset = (30 * 2_170 + x) * 4;
+@@ -607,7 +619,7 @@
+         view.set_scene(Some(&scene(1, vec![item("a", 200, 100)])), ms(0));
+         let mut pixels = vec![0_u8; 2_170 * 60 * 4];
+         let mut frame = Xrgb8888Frame::new(2_170, 60, 2_170 * 4, &mut pixels).unwrap();
+-        view.render(&mut frame, ms(0), None);
++        view.render(&mut frame, ms(0), None, None);
+         let at = |x: usize, y: usize| pixels[(y * 2_170 + x) * 4];
+         assert_eq!(at(250, 30), Theme::default().glyph.blue, "glyph centre");
+         assert_eq!(at(205, 30), Theme::default().plate.blue, "plate");
