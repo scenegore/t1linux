@@ -14,3 +14,70 @@
 .mbp-status-detail-value {
     font-feature-settings: "tnum";
 }
+
+.mbp-status-graph {
+    margin: 0 10px;
+}
+
+.mbp-status-heading {
+    font-weight: bold;
+    font-size: 0.9em;
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.mbp-status-app-icon {
+    margin-right: 8px;
+}
+
+.mbp-status-output {
+    padding: 2px 10px;
+    font-size: 0.85em;
+    border-radius: 99px;
+}
+
+.mbp-status-mute {
+    padding: 4px;
+    margin-right: 6px;
+    border-radius: 99px;
+}
+
+.mbp-status-mic {
+    color: #ff6b6b;
+}
+
+.mbp-clip-dialog {
+    min-width: 560px;
+}
+
+.mbp-clip-search {
+    margin-bottom: 12px;
+}
+
+.mbp-clip-scroll {
+    max-height: 460px;
+}
+
+.mbp-clip-list {
+    spacing: 4px;
+}
+
+.mbp-clip-item {
+    padding: 8px 12px;
+    border-radius: 10px;
+    text-align: left;
+}
+
+.mbp-clip-pin {
+    padding: 4px 10px;
+    margin-left: 6px;
+    border-radius: 99px;
+}
+
+.mbp-clip-thumb {
+    margin-right: 10px;
+}
+
+.mbp-clip-empty {
+    padding: 16px;
+    color: rgba(255, 255, 255, 0.6);
+}
