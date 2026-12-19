@@ -1,16 +1,14 @@
 // Charger flash: plugging in the charger shows the battery icon and charge
 // level in the app region for a few seconds (and wakes a dimmed Touch Bar).
-// Read from UPower's display device, the same one the top bar uses.
+// The trigger is UPower's OnBattery flag (follows the adapter): near full the
+// battery state stays "fully-charged" across plug/unplug, so it can't be used.
+// Level and icon come from UPower's display device, the same one the top bar uses.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 const FLASH_MS = 3000;
 
-// UPower DeviceState
-const CHARGING = 1;
-const FULLY_CHARGED = 4;
-const PENDING_CHARGE = 5;
 
 const DisplayDeviceIface = `
 <node>
@@ -24,12 +22,20 @@ const DisplayDeviceIface = `
 
 const DisplayDeviceProxy = Gio.DBusProxy.makeProxyWrapper(DisplayDeviceIface);
 
-const onAc = state => state === CHARGING || state === FULLY_CHARGED || state === PENDING_CHARGE;
+const UPowerIface = `
+<node>
+  <interface name="org.freedesktop.UPower">
+    <property name="OnBattery" type="b" access="read"/>
+  </interface>
+</node>`;
+
+const UPowerProxy = Gio.DBusProxy.makeProxyWrapper(UPowerIface);
 
 export class ChargerFlash {
     constructor(onChange) {
         this._onChange = onChange;
         this._proxy = null;
+        this._upower = null;
         this._wasOnAc = null;
         this._timeoutId = 0;
         this.flash = null;       // {percent, state, iconName} while shown
@@ -47,7 +53,18 @@ export class ChargerFlash {
                     return;
                 }
                 this._proxy = proxy;
-                this._wasOnAc = onAc(proxy.State);
+                proxy.connectObject('g-properties-changed', () => this._update(), this);
+            }, this._cancellable);
+        new UPowerProxy(Gio.DBus.system, 'org.freedesktop.UPower',
+            '/org/freedesktop/UPower',
+            (proxy, error) => {
+                if (error) {
+                    if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        log(`t1-touchbar: no UPower: ${error.message}`);
+                    return;
+                }
+                this._upower = proxy;
+                this._wasOnAc = !proxy.OnBattery;
                 proxy.connectObject('g-properties-changed', () => this._update(), this);
             }, this._cancellable);
     }
@@ -56,14 +73,16 @@ export class ChargerFlash {
         this._cancellable?.cancel();
         this._proxy?.disconnectObject(this);
         this._proxy = null;
+        this._upower?.disconnectObject(this);
+        this._upower = null;
         this._clear();
     }
 
     _update() {
         const p = this._proxy;
-        if (!p?.IsPresent)
+        if (!p?.IsPresent || !this._upower)
             return;
-        const ac = onAc(p.State);
+        const ac = !this._upower.OnBattery;
         const plugged = ac && this._wasOnAc === false;
         const unplugged = !ac && this._wasOnAc;
         this._wasOnAc = ac;

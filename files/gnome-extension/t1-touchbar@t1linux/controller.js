@@ -203,6 +203,7 @@ export class Controller {
         this._system.destroy();
         this._nowPlaying.stop();
         this._charger.stop();
+        this._stopCleanHoldTick();
         this._cleaning.destroy();
         this._notifications.stop();
         this._fkeys.destroy();
@@ -337,11 +338,32 @@ export class Controller {
             this._cleanHold = {start: now, last: now};
         this._cleanHold.last = now;
         if (now - this._cleanHold.start >= CLEAN_HOLD_MS) {
+            this._stopCleanHoldTick();
             this._cleanHold = null;
             this._cleaning.stop();
             return;
         }
+        // Repeats come every 90 ms; a 40 ms tick keeps the fill smooth and
+        // empties it once the finger has been off for 400 ms.
+        if (!this._cleanHoldTick) {
+            this._cleanHoldTick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+                const held = this._cleanHold &&
+                    GLib.get_monotonic_time() / 1000 - this._cleanHold.last < 400;
+                this._queueRender();
+                if (held)
+                    return GLib.SOURCE_CONTINUE;
+                this._cleanHoldTick = 0;
+                return GLib.SOURCE_REMOVE;
+            });
+        }
         this._queueRender();
+    }
+
+    _stopCleanHoldTick() {
+        if (this._cleanHoldTick) {
+            GLib.source_remove(this._cleanHoldTick);
+            this._cleanHoldTick = 0;
+        }
     }
 
     _cleaningScene() {
@@ -365,13 +387,24 @@ export class Controller {
             {maxWidth: buttonX - GROUP_GAP - x - 16});
         if (text)
             items.push({id: 'clean-text', x, width: text.width, kind: 'label', style: 'none', tile: text.key});
-        const holding = this._cleanHold &&
-            GLib.get_monotonic_time() / 1000 - this._cleanHold.last < 400;
+        const now = GLib.get_monotonic_time() / 1000;
+        const holding = this._cleanHold && now - this._cleanHold.last < 400;
+        // While held, the button turns grey and fills with the accent colour
+        // from the left; full = finished. Labels take no touches, so the fill
+        // and the text on top leave the button itself under the finger.
+        const progress = holding ? Math.min(1, (now - this._cleanHold.start) / CLEAN_HOLD_MS) : 0;
+        items.push({id: 'clean-exit', x: buttonX, width: buttonWidth, repeat: true,
+            style: holding ? 'plate' : 'accent'});
+        const fill = Math.round(buttonWidth * progress);
+        if (fill >= 12)
+            items.push({id: 'clean-fill', x: buttonX, width: fill, kind: 'label', style: 'accent'});
         const label = this._text(holding ? 'Keep holding…' : 'Hold to finish', {weight: 'bold'});
-        items.push({
-            id: 'clean-exit', x: buttonX, width: buttonWidth, repeat: true, style: 'accent',
-            ...label ? {tile: label.key} : {},
-        });
+        if (label) {
+            items.push({
+                id: 'clean-exit-text', x: buttonX + Math.round((buttonWidth - label.width) / 2),
+                width: label.width, kind: 'label', style: 'none', tile: label.key,
+            });
+        }
         return items;
     }
 
