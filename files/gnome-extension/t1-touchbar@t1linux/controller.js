@@ -381,9 +381,7 @@ export class Controller {
             items.push({id: 'clean-icon', x, width: 48, kind: 'label', style: 'none', tile});
             x += 60;
         }
-        const left = this._cleaning.secondsLeft;
-        const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-        const text = this._text(`Cleaning: keys and trackpad off  ·  Esc ×5 also ends  ·  ${clock}`,
+        const text = this._text('Cleaning: keys and trackpad off  ·  Esc ×5 also ends',
             {maxWidth: buttonX - GROUP_GAP - x - 16});
         if (text)
             items.push({id: 'clean-text', x, width: text.width, kind: 'label', style: 'none', tile: text.key});

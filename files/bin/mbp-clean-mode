@@ -8,8 +8,8 @@ non-keyboard devices. Pressing Escape 5 times in a row (within 4 s) ends
 it from the keyboard itself. A device already grabbed by someone else (the real
 keyboard under mbp-escape-remap) is skipped; its clone is grabbed instead.
 
-Run by mbp-clean-mode.service, which also caps the run time, so the input
-always comes back even if the desktop side dies.
+Run by mbp-clean-mode.service. There is no time limit: it ends on the Touch
+Bar hold, Escape x5, or the desktop stopping the unit (also on logout).
 """
 import fcntl
 import glob
