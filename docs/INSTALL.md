@@ -96,8 +96,9 @@ the input (playback continues).
    and `files/systemd/user/t1-touchbar.service.d/` to `/etc/systemd/user/`, and copy
    `files/gnome-extension/t1-touchbar@t1linux` to `~/.local/share/gnome-shell/extensions/`,
    run `glib-compile-schemas` on its `schemas/` folder, copy
-   `files/applications/t1linux-touchbar-settings.desktop` to `~/.local/share/applications/`
-   (the **Touch Bar** settings entry) and its icon
+   `files/applications/t1linux-tweaks.desktop` to `~/.local/share/applications/`
+   (**MacBook Tweaks**: Touch Bar and top bar settings, battery health, helper status;
+   the program itself is `files/bin/mbp-tweaks`, installed to `/usr/local/sbin/`) and the icon
    `files/icons/hicolor/scalable/apps/t1linux-touchbar.svg` to
    `~/.local/share/icons/hicolor/scalable/apps/`, log out once, then `gnome-extensions enable t1-touchbar@t1linux`.
 7. `authselect enable-feature with-fingerprint`, then enrol with `fprintd-enroll`.
@@ -105,8 +106,7 @@ the input (playback continues).
 9. Optional top bar status (battery watts, CPU usage and temperature, iGPU/dGPU in use; never
    wakes the Radeon): copy `files/gnome-extension/mbp-status@t1linux` to
    `~/.local/share/gnome-shell/extensions/`, run `glib-compile-schemas` on its `schemas/` folder,
-   copy `files/applications/t1linux-status-settings.desktop` to `~/.local/share/applications/`
-   (the **Status Bar** settings entry, choose what is shown), log out once, then
+   log out once (its settings are the **Top Bar** page of MacBook Tweaks), then
    `gnome-extensions enable mbp-status@t1linux`.
 
 ## 6. Keyboard layout

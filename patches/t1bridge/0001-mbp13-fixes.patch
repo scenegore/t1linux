@@ -9329,3 +9329,78 @@
      fn overlay_crossfade_cancels_hidden_control_repeats() {
          let mut session = RendererSession::new(
              dimensions(),
+--- a/crates/t1-touchbar/src/strip_view.rs
++++ b/crates/t1-touchbar/src/strip_view.rs
+@@ -310,7 +310,9 @@
+                     };
+                     draw_slider(frame, theme, bounds, value, alpha);
+                 }
+-                ItemKind::Button | ItemKind::Label => draw_button(frame, theme, visual, bounds, alpha),
++                ItemKind::Button | ItemKind::Label => {
++                    draw_button(frame, theme, visual, bounds, alpha, now);
++                }
+             }
+         }
+     }
+@@ -322,6 +324,7 @@
+     visual: &Visual,
+     bounds: RectF,
+     alpha: f32,
++    now: Duration,
+ ) {
+     let item = &visual.item;
+     let scale = scale_of(bounds);
+@@ -336,6 +339,27 @@
+                 lerp_rgb(theme.accent, theme.accent_pressed, press)
+             };
+             draw_plate(frame, theme, bounds, item.join_left, item.join_right, color, alpha);
++            // Downstream: a button with a value shows it as a fill that
++            // sweeps from the left edge (a hold-to-confirm progress).
++            let fraction = (visual.value(now) / f32::from(SLIDER_MAX)).clamp(0.0, 1.0);
++            if item.kind == ItemKind::Button && fraction > 0.0 {
++                let fill = if item.style == ItemStyle::Plate {
++                    theme.accent
++                } else {
++                    theme.accent_pressed
++                };
++                let radius = (theme.radius * scale).min(bounds.height / 2.0);
++                let shape = Shape::RoundRect {
++                    c: bounds.center(),
++                    half: pt(bounds.width / 2.0, bounds.height / 2.0),
++                    radius,
++                };
++                let clip = RectF {
++                    width: bounds.width * fraction,
++                    ..bounds
++                };
++                paint::paint(frame, &[(shape, Op::Add)], fill, alpha, Some(clip));
++            }
+             if item.join_right {
+                 let divider = RectF {
+                     x: bounds.x + bounds.width,
+@@ -559,6 +583,25 @@
+     }
+ 
+     #[test]
++    fn a_button_value_fills_from_the_left() {
++        let mut view = StripView::default();
++        let mut button = item("hold", 200, 400);
++        button.symbol = None;
++        button.value = SLIDER_MAX / 2;
++        view.set_scene(Some(&scene(1, vec![button])), ms(0));
++        let mut pixels = vec![0_u8; 2_170 * 60 * 4];
++        let mut frame = Xrgb8888Frame::new(2_170, 60, 2_170 * 4, &mut pixels).unwrap();
++        view.render(&mut frame, ms(0), None);
++        let accent = Theme::default().accent;
++        let at = |x: usize| {
++            let offset = (30 * 2_170 + x) * 4;
++            (pixels[offset + 2], pixels[offset + 1], pixels[offset])
++        };
++        assert_eq!(at(300), (accent.red, accent.green, accent.blue));
++        assert_ne!(at(500), (accent.red, accent.green, accent.blue));
++    }
++
++    #[test]
+     fn rendering_draws_plates_and_glyphs() {
+         let mut view = StripView::default();
+         view.set_scene(Some(&scene(1, vec![item("a", 200, 100)])), ms(0));
