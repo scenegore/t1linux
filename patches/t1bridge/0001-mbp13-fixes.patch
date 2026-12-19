@@ -9231,3 +9231,101 @@
          ]
          .map(|state| rendered(Some(state), false));
  
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -1557,6 +1557,39 @@
+         if scene.is_none() {
+             self.end_tracking();
+         }
++        // Downstream: a redraw (new generation) keeps a held button held
++        // when the new scene has an item with the same id, so a hold that
++        // itself animates (a progress fill, a countdown) still repeats.
++        let carry = |action: StockAction| -> StockAction {
++            let StockAction::Scene(hit) = action else {
++                return action;
++            };
++            let (Some(old), Some(new)) = (self.scene.as_ref(), scene.as_ref()) else {
++                return action;
++            };
++            let Some(id) = old.item(hit).map(|item| Arc::clone(&item.id)) else {
++                return action;
++            };
++            new.items
++                .iter()
++                .position(|item| item.id == id && item.enabled && item.kind != ItemKind::Label)
++                .and_then(|index| u16::try_from(index).ok())
++                .map_or(action, |index| {
++                    StockAction::Scene(crate::scene::SceneHit {
++                        generation: new.generation,
++                        index,
++                    })
++                })
++        };
++        let pressed = self.pressed.map(carry);
++        let repeat = self.repeat.map(|repeat| RepeatState {
++            action: carry(repeat.action),
++            ..repeat
++        });
++        let suppress_tap = self.suppress_tap.map(carry);
++        self.pressed = pressed;
++        self.repeat = repeat;
++        self.suppress_tap = suppress_tap;
+         self.scene = scene;
+     }
+ 
+@@ -2271,6 +2304,55 @@
+     }
+ 
+     #[test]
++    fn held_scene_button_survives_a_redraw_with_the_same_id() {
++        let mut decoder = crate::scene::SceneDecoder::new(0, 2_000, 60);
++        let decode = |decoder: &mut crate::scene::SceneDecoder, line: &str| match decoder
++            .decode(line.as_bytes())
++            .expect("scene")
++        {
++            crate::scene::SceneUpdate::Scene(scene) => scene,
++            _ => panic!("not a scene"),
++        };
++        let first = decode(
++            &mut decoder,
++            r#"{"type":"scene","items":[{"id":"hold","x":200,"width":100,"repeat":true}]}"#,
++        );
++        let second = decode(
++            &mut decoder,
++            r#"{"type":"scene","items":[{"id":"fill","x":10,"width":50,"kind":"label"},{"id":"hold","x":200,"width":100,"repeat":true}]}"#,
++        );
++        let mut session = RendererSession::new(
++            dimensions(),
++            RequestIds { next: 2 },
++            StockCapabilities::DISPLAY_BRIGHTNESS,
++        )
++        .expect("renderer session");
++        session.input.set_scene(Some(Arc::clone(&first)));
++        let hit = StockAction::Scene(first.hit(250.0, 30.0).expect("hit"));
++        session.input.pressed = Some(hit);
++        session.input.repeat = Some(RepeatState {
++            action: hit,
++            next_at: HOLD_REPEAT_DELAY,
++            fired: true,
++        });
++
++        session.input.set_scene(Some(Arc::clone(&second)));
++        let carried = StockAction::Scene(second.hit(250.0, 30.0).expect("hit"));
++        assert_eq!(session.input.pressed, Some(carried));
++        let repeat = session.input.repeat.expect("repeat kept");
++        assert_eq!(repeat.action, carried);
++        assert!(repeat.fired);
++        assert_eq!(session.input.take_repeat(HOLD_REPEAT_DELAY), Some(carried));
++
++        let third = decode(
++            &mut decoder,
++            r#"{"type":"scene","items":[{"id":"other","x":200,"width":100}]}"#,
++        );
++        session.input.set_scene(Some(Arc::clone(&third)));
++        assert!(session.input.scene_item(session.input.pressed.expect("pressed")).is_none());
++    }
++
++    #[test]
+     fn overlay_crossfade_cancels_hidden_control_repeats() {
+         let mut session = RendererSession::new(
+             dimensions(),

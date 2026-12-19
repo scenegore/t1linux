@@ -2,7 +2,7 @@
 // machine can be wiped. The blocking itself is mbp-clean-mode.service (root,
 // EVIOCGRAB); a polkit rule lets the active local session start and stop it
 // without a password. It ends on a held Touch Bar button (controller.js),
-// Escape pressed 5 times (the service itself), or the service's own time cap.
+// or Escape pressed 5 times (the service itself). No time limit.
 // The screen stays as it is, with a small notice on top.
 
 import Gio from 'gi://Gio';
@@ -12,7 +12,6 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const UNIT = 'mbp-clean-mode.service';
-const MAX_SECONDS = 180;           // matches RuntimeMaxSec (minus a margin)
 
 const SYSTEMD = 'org.freedesktop.systemd1';
 const MANAGER_PATH = '/org/freedesktop/systemd1';
@@ -22,7 +21,6 @@ export class CleaningMode {
     constructor(onChange) {
         this._onChange = onChange;
         this.active = false;
-        this.secondsLeft = 0;
         this._tickId = 0;
         this._startedAt = 0;
         this._notice = null;
@@ -76,7 +74,6 @@ export class CleaningMode {
     _enter() {
         this.active = true;
         this._startedAt = GLib.get_monotonic_time();
-        this.secondsLeft = MAX_SECONDS;
         this._showNotice();
         this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => this._tick());
         this._onChange();
@@ -127,13 +124,9 @@ export class CleaningMode {
             });
     }
 
-    // Once a second: countdown, and notice when the service ended by itself
-    // (Escape x5 or its time cap).
+    // Once a second: notice when the service ended by itself (Escape x5).
     _tick() {
         const elapsed = Math.floor((GLib.get_monotonic_time() - this._startedAt) / 1e6);
-        this.secondsLeft = Math.max(0, MAX_SECONDS - elapsed);
-        this._updateNotice();
-        this._onChange();
         Gio.DBus.system.call(SYSTEMD, MANAGER_PATH, MANAGER, 'GetUnit',
             new GLib.Variant('(s)', [UNIT]), null, Gio.DBusCallFlags.NONE, 2000, null,
             (conn, res) => {
@@ -172,11 +165,6 @@ export class CleaningMode {
         }
     }
 
-    _clock() {
-        const s = this.secondsLeft;
-        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    }
-
     _showNotice() {
         if (this._notice)
             return;
@@ -193,7 +181,7 @@ export class CleaningMode {
     _updateNotice() {
         if (!this._notice)
             return;
-        this._notice.text = `🧽  Cleaning mode: keyboard and trackpad are off  ·  ${this._clock()}\n` +
+        this._notice.text = `🧽  Cleaning mode: keyboard and trackpad are off\n` +
             'Hold the button on the Touch Bar or press Esc 5 times to finish';
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
