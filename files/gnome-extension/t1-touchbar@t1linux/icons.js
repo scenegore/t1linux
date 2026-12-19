@@ -33,13 +33,24 @@ export class IconResolver {
     }
 
     // A button's look: {symbol} for a renderer glyph, else {path, symbolic}.
+    // `icon` may be a list of names: the first one the set has wins.
     resolve({symbol, icon}, size = 36) {
         if (this._set === 'builtin' && symbol)
             return {symbol};
-        const path = this.lookup(icon, size);
-        if (path)
-            return {path, symbolic: icon.endsWith('-symbolic')};
+        const found = this.findAny(icon, size);
+        if (found)
+            return {path: found.path, symbolic: found.name.endsWith('-symbolic')};
         return symbol ? {symbol} : null;
+    }
+
+    // The first of `names` (a name or a list) the set has, as {name, path}.
+    findAny(names, size = 36) {
+        for (const name of [names ?? []].flat()) {
+            const path = this.lookup(name, size);
+            if (path)
+                return {name, path};
+        }
+        return null;
     }
 
     // A file for an icon name in the current set (GNOME theme as fallback).

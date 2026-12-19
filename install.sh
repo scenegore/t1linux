@@ -60,6 +60,8 @@ for f in "$here"/files/bin/*; do run install -D -m 0755 "$f" /usr/local/sbin/$(b
 for f in "$here"/files/systemd/*.service; do run install -D -m 0644 "$f" /etc/systemd/system/$(basename "$f"); done
 for f in "$here"/files/systemd/mbp-tb-sleep.service.d/*.conf; do   # timeout + post-resume refresh
     run install -D -m 0644 "$f" /etc/systemd/system/mbp-tb-sleep.service.d/$(basename "$f"); done
+for f in "$here"/files/polkit/*.rules; do   # Touch Bar cleaning mode without a password prompt
+    run install -D -m 0644 "$f" /etc/polkit-1/rules.d/$(basename "$f"); done
 for f in "$here"/files/systemd/user/*.service; do                 # per-user services
     run install -D -m 0644 "$f" /etc/systemd/user/$(basename "$f"); done
 for f in "$here"/files/systemd/user/t1-touchbar.service.d/*.conf; do   # GNOME provider

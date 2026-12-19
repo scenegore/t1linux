@@ -1,0 +1,143 @@
+#!/usr/bin/python3 -I
+"""mbp-clean-mode: ignore the keyboard and trackpad while the machine is wiped.
+
+Grabs (EVIOCGRAB) every keyboard, touchpad and mouse event device so nothing
+reaches the desktop, and lets go on SIGTERM/SIGINT. Skipped: the Touch Bar
+(it ends cleaning mode), the power/sleep buttons, the lid switch and other
+non-keyboard devices. Pressing Escape 5 times in a row (within 4 s) ends
+it from the keyboard itself. A device already grabbed by someone else (the real
+keyboard under mbp-escape-remap) is skipped; its clone is grabbed instead.
+
+Run by mbp-clean-mode.service, which also caps the run time, so the input
+always comes back even if the desktop side dies.
+"""
+import fcntl
+import glob
+import os
+import select
+import signal
+import struct
+import sys
+import time
+
+EVIOCGRAB = 0x40044590           # _IOW('E', 0x90, int)
+EVIOCGKEY_96 = 0x80604518        # _IOC(READ, 'E', 0x18, 96): key state bitmap
+SKIP_NAMES = ('ibridge', 't1bridge', 'touch bar')
+TYPES = ('ID_INPUT_KEYBOARD', 'ID_INPUT_TOUCHPAD', 'ID_INPUT_MOUSE')
+SETTLE_LIMIT = 2.0               # wait at most this long for keys to be up
+EVENT = struct.Struct('llHHi')   # struct input_event (64-bit timeval)
+EV_KEY, KEY_ESC = 1, 1
+ESC_PRESSES, ESC_WINDOW = 5, 4.0
+
+
+def udev_props(event):
+    """udev properties of /dev/input/eventN, from the udev database."""
+    try:
+        with open(f'/sys/class/input/{event}/dev') as f:
+            major, minor = f.read().strip().split(':')
+        with open(f'/run/udev/data/c{major}:{minor}') as f:
+            return dict(l[2:].rstrip('\n').split('=', 1) for l in f if l.startswith('E:') and '=' in l)
+    except OSError:
+        return {}
+
+
+def targets():
+    for path in sorted(glob.glob('/dev/input/event*')):
+        event = os.path.basename(path)
+        try:
+            with open(f'/sys/class/input/{event}/device/name') as f:
+                name = f.read().strip()
+        except OSError:
+            continue
+        if any(s in name.lower() for s in SKIP_NAMES):
+            continue
+        props = udev_props(event)
+        if any(props.get(t) == '1' for t in TYPES):
+            yield path, name
+
+
+def keys_down(fd):
+    buf = bytearray(96)
+    try:
+        fcntl.ioctl(fd, EVIOCGKEY_96, buf)
+    except OSError:
+        return False
+    return any(buf)
+
+
+def main():
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+
+    opened = []
+    for path, name in targets():
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as e:
+            print(f'skip {name} ({path}): {e.strerror}', flush=True)
+            continue
+        opened.append((fd, path, name))
+
+    # Grabbing while a key is held leaves it stuck down in the desktop
+    # (it never sees the release): wait briefly for all keys to be up.
+    deadline = time.monotonic() + SETTLE_LIMIT
+    while any(keys_down(fd) for fd, _, _ in opened) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    grabbed = []
+    for fd, path, name in opened:
+        try:
+            fcntl.ioctl(fd, EVIOCGRAB, 1)
+        except OSError as e:
+            print(f'skip {name} ({path}): {e.strerror}', flush=True)
+            os.close(fd)
+            continue
+        grabbed.append((fd, path, name))
+        print(f'blocked {name} ({path})', flush=True)
+    if not grabbed:
+        print('nothing to block', file=sys.stderr, flush=True)
+        return 1
+
+    fds = [fd for fd, _, _ in grabbed]
+    escapes = []
+    while not stop:
+        try:
+            ready, _, _ = select.select(fds, [], [], 1.0)
+        except InterruptedError:
+            continue
+        for fd in ready:
+            try:
+                while data := os.read(fd, EVENT.size * 64):
+                    for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                        _, _, etype, code, val = EVENT.unpack_from(data, off)
+                        if etype == EV_KEY and code == KEY_ESC and val == 1:
+                            now = time.monotonic()
+                            escapes = [t for t in escapes if now - t < ESC_WINDOW] + [now]
+                            if len(escapes) >= ESC_PRESSES:
+                                print('Escape x5: ending', flush=True)
+                                stop.append(1)
+            except BlockingIOError:
+                pass
+            except OSError:
+                fds.remove(fd)               # device went away
+        if not fds:
+            break
+
+    # Let go only with all keys up, so the desktop never sees a lone release
+    # (or a key stuck down).
+    deadline = time.monotonic() + SETTLE_LIMIT
+    while any(keys_down(fd) for fd, _, _ in grabbed) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for fd, path, name in grabbed:
+        try:
+            fcntl.ioctl(fd, EVIOCGRAB, 0)
+        except OSError:
+            pass
+        os.close(fd)
+    print('input back', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
