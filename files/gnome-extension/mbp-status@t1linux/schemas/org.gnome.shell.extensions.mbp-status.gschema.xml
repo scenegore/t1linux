@@ -52,28 +52,6 @@
       <summary>Switch Bluetooth off while asleep</summary>
       <description>Turned back on after waking, only if it was on before.</description>
     </key>
-    <key name="clipboard-history" type="b">
-      <default>true</default>
-      <summary>Keep a clipboard history</summary>
-      <description>In memory only; pinned text is kept in these settings.</description>
-    </key>
-    <key name="clipboard-size" type="i">
-      <range min="5" max="500"/>
-      <default>50</default>
-      <summary>Entries kept in the clipboard history (pinned ones extra)</summary>
-    </key>
-    <key name="clipboard-pins" type="as">
-      <default>[]</default>
-      <summary>Pinned clipboard text</summary>
-    </key>
-    <key name="clipboard-shortcut" type="as">
-      <default><![CDATA[['<Super><Shift>v']]]></default>
-      <summary>Shortcut that opens the clipboard history</summary>
-    </key>
-    <key name="clipboard-paste" type="b">
-      <default>true</default>
-      <summary>Paste the chosen entry into the focused window</summary>
-    </key>
     <key name="interval" type="i">
       <range min="1" max="10"/>
       <default>2</default>

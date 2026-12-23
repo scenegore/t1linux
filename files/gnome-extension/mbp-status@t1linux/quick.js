@@ -1,5 +1,5 @@
-// Quick actions: cleaning mode, Bluetooth off while asleep, clear the
-// clipboard, eject removable drives.
+// Quick actions: cleaning mode, Bluetooth off while asleep, eject
+// removable drives.
 //
 // Cleaning mode is mbp-clean-mode.service (t1linux); the Touch Bar extension
 // notices it starting and shows the notice and the hold-to-finish button.
@@ -9,7 +9,6 @@
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -24,9 +23,8 @@ const RfkillIface = `
 const RfkillProxy = Gio.DBusProxy.makeProxyWrapper(RfkillIface);
 
 export class QuickActions {
-    constructor(menu, settings, clipboard) {
+    constructor(menu, settings) {
         this._settings = settings;
-        this._clipboard = clipboard;
         this._sleepFd = -1;
         this._btWasOn = false;
 
@@ -37,7 +35,6 @@ export class QuickActions {
         this._cleanItem = this._sub.menu.addAction('Cleaning mode (keyboard + trackpad off)',
             () => this._startCleaning(), 'edit-clear-all-symbolic');
         this._cleanItem.visible = GLib.file_test(`/etc/systemd/system/${CLEAN_UNIT}`, GLib.FileTest.EXISTS);
-        this._sub.menu.addAction('Clear clipboard', () => this._clearClipboard(), 'edit-clear-symbolic');
 
         this._btItem = new PopupMenu.PopupSwitchMenuItem('Bluetooth off while asleep',
             settings.get_boolean('bluetooth-off-on-sleep'));
@@ -85,18 +82,6 @@ export class QuickActions {
                     Main.notify('Cleaning mode', `Could not start: ${e.message}`);
                 }
             });
-    }
-
-    _clearClipboard() {
-        const cb = St.Clipboard.get_default();
-        cb.set_text(St.ClipboardType.CLIPBOARD, '');
-        cb.set_text(St.ClipboardType.PRIMARY, '');
-        this._clipboard?.clearUnpinned();
-        try {
-            Main.osdWindowManager.showAll(Gio.ThemedIcon.new('edit-clear-symbolic'), 'Clipboard cleared', null, null);
-        } catch (e) {
-            Main.notify('Clipboard cleared', '');
-        }
     }
 
     // ---- drives
