@@ -20,8 +20,9 @@ export class SystemControls {
             'state-changed', () => this._bindSink(),
             this);
         this._bindSink();
-        this._brightness = Main.brightnessManager?.globalScale ?? null;
-        this._brightness?.connectObject('notify::value', () => this._onChange(), this);
+        this._brightness = null;
+        Main.brightnessManager?.connectObject('changed', () => this._bindBrightness(), this);
+        this._bindBrightness();
         this._notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
         this._notifications.connectObject('changed::show-banners', () => this._onChange(), this);
         try {
@@ -48,7 +49,9 @@ export class SystemControls {
         this._source = null;
         this._mixer.disconnectObject(this);
         this._stream?.disconnectObject(this);
+        Main.brightnessManager?.disconnectObject(this);
         this._brightness?.disconnectObject(this);
+        this._brightness = null;
         this._stream = null;
     }
 
@@ -63,6 +66,18 @@ export class SystemControls {
     }
 
     // ---- brightness (0..1, GNOME's own scale: a bias under auto-brightness)
+
+    // GNOME drops the scale while the built-in panel is off (external displays
+    // only) and makes a new one when it comes back.
+    _bindBrightness() {
+        const scale = Main.brightnessManager?.globalScale ?? null;
+        if (scale === this._brightness)
+            return;
+        this._brightness?.disconnectObject(this);
+        this._brightness = scale;
+        this._brightness?.connectObject('notify::value', () => this._onChange(), this);
+        this._onChange();
+    }
 
     get hasBrightness() {
         return this._brightness !== null;
