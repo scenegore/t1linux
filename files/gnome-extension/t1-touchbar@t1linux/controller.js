@@ -423,7 +423,7 @@ export class Controller {
         if (target === 'brightness')
             this._system.brightness = level;
         else if (target === 'volume')
-            this._system.setVolume(level);
+            this._system.setVolume(level, {osd: true});
     }
 
     _level(target) {
