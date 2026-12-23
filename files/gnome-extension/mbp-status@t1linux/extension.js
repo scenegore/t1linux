@@ -1,7 +1,7 @@
 // Top bar status: power draw, CPU, and which GPU is in use, plus a menu with
 // a system monitor (history graphs, fans, memory, battery health), per app
-// sound, keep awake, quick actions (cleaning mode, Bluetooth off while
-// asleep, clear clipboard, eject) and clipboard history.
+// sound, keep awake and quick actions (cleaning mode, Bluetooth off while
+// asleep, eject).
 //
 // The panel shows the items switched on in the preferences, plus small icons
 // while the microphone is muted or keep awake is on. Sensors live in
@@ -22,7 +22,6 @@ import {History, Sparkline} from './graph.js';
 import {SoundSection} from './sound.js';
 import {KeepAwake, awakeIcon} from './awake.js';
 import {QuickActions} from './quick.js';
-import {ClipboardHistory} from './clipboard.js';
 import {ExternalBrightness} from './displays.js';
 
 const HISTORY = 60;   // samples per graph (2 min at the default 2 s)
@@ -111,8 +110,7 @@ export default class MbpStatusExtension extends Extension {
                 this._awakeIcon.visible = this._awake?.active ?? false;
         });
         this._awakeIcon.visible = this._awake.active;
-        this._clipboardHistory = new ClipboardHistory(menu, this._settings);
-        this._quick = new QuickActions(menu, this._settings, this._clipboardHistory);
+        this._quick = new QuickActions(menu, this._settings);
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Settings', () => {
             // MacBook Tweaks when installed, else the Extensions app.
@@ -148,10 +146,9 @@ export default class MbpStatusExtension extends Extension {
         this._externalBrightness?.destroy();
         this._externalBrightness = null;
         this._quick?.destroy();
-        this._clipboardHistory?.destroy();
         this._awake?.destroy();
         this._sound?.destroy();
-        this._quick = this._clipboardHistory = this._awake = this._sound = null;
+        this._quick = this._awake = this._sound = null;
         for (const id of this._settingsIds ?? [])
             this._settings.disconnect(id);
         this._settingsIds = null;

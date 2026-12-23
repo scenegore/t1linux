@@ -61,27 +61,6 @@ export function buildPages(settings) {
     awake.add(switchRow(settings, 'bluetooth-off-on-sleep', 'Bluetooth off while asleep',
         'Turned back on after waking, only if it was on before'));
 
-    const clip = new Adw.PreferencesGroup({
-        title: 'Clipboard history',
-        description: 'Kept in memory only (pinned text is saved). Open with Super+Shift+V. Copies from password managers are skipped.',
-    });
-    page.add(clip);
-    clip.add(switchRow(settings, 'clipboard-history', 'Keep a clipboard history'));
-    const clipRows = [
-        switchRow(settings, 'clipboard-paste', 'Paste after choosing',
-            'Pastes into the focused window (Ctrl+Shift+V in terminals)'),
-    ];
-    const size = new Adw.SpinRow({
-        title: 'Entries kept',
-        adjustment: new Gtk.Adjustment({lower: 5, upper: 500, step_increment: 5}),
-    });
-    settings.bind('clipboard-size', size, 'value', Gio.SettingsBindFlags.DEFAULT);
-    clipRows.push(size);
-    for (const row of clipRows) {
-        settings.bind('clipboard-history', row, 'sensitive', Gio.SettingsBindFlags.GET);
-        clip.add(row);
-    }
-
     const timing = new Adw.PreferencesGroup({title: 'Updates'});
     page.add(timing);
     const interval = new Adw.SpinRow({
