@@ -9694,3 +9694,86 @@
          let at = |x: usize, y: usize| pixels[(y * 2_170 + x) * 4];
          assert_eq!(at(250, 30), Theme::default().glyph.blue, "glyph centre");
          assert_eq!(at(205, 30), Theme::default().plate.blue, "plate");
+--- a/kernel/t1-cfgsel/t1_cfgsel.c
++++ b/kernel/t1-cfgsel/t1_cfgsel.c
+@@ -153,7 +153,12 @@
+ 
+ static int __init t1_cfgsel_init(void)
+ {
++	/* Linux 7.4 made this a macro that supplies the module itself. */
++#ifdef usb_register_device_driver
++	int result = usb_register_device_driver(&t1_cfgsel_driver);
++#else
+ 	int result = usb_register_device_driver(&t1_cfgsel_driver, THIS_MODULE);
++#endif
+ 
+ 	if (result)
+ 		return result;
+--- a/kernel/appletbdrm-t1/appletbdrm.c
++++ b/kernel/appletbdrm-t1/appletbdrm.c
+@@ -292,6 +292,21 @@
+ static void appletbdrm_primary_plane_destroy_state(struct drm_plane *plane,
+ 					   struct drm_plane_state *state);
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++/* Linux 7.4 replaced the ->reset hooks of DRM objects by ->atomic_create_state. */
++static struct drm_plane_state *appletbdrm_primary_plane_create_state(struct drm_plane *plane)
++{
++	struct appletbdrm_plane_state *appletbdrm_state;
++
++	appletbdrm_state = kzalloc_obj(*appletbdrm_state);
++	if (!appletbdrm_state)
++		return ERR_PTR(-ENOMEM);
++
++	__drm_gem_shadow_plane_state_init(plane, &appletbdrm_state->base);
++
++	return &appletbdrm_state->base.base;
++}
++#else
+ static void appletbdrm_primary_plane_reset(struct drm_plane *plane)
+ {
+ 	struct appletbdrm_plane_state *appletbdrm_state;
+@@ -307,6 +322,7 @@
+ 
+ 	__drm_gem_reset_shadow_plane(plane, &appletbdrm_state->base);
+ }
++#endif
+ 
+ static struct drm_plane_state *appletbdrm_primary_plane_duplicate_state(struct drm_plane *plane)
+ {
+@@ -357,7 +373,11 @@
+ static const struct drm_plane_funcs appletbdrm_primary_plane_funcs = {
+ 	.update_plane = drm_atomic_helper_update_plane,
+ 	.disable_plane = drm_atomic_helper_disable_plane,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.atomic_create_state = appletbdrm_primary_plane_create_state,
++#else
+ 	.reset = appletbdrm_primary_plane_reset,
++#endif
+ 	.atomic_duplicate_state = appletbdrm_primary_plane_duplicate_state,
+ 	.atomic_destroy_state = appletbdrm_primary_plane_destroy_state,
+ 	.destroy = drm_plane_cleanup,
+@@ -378,7 +398,11 @@
+ };
+ 
+ static const struct drm_connector_funcs appletbdrm_connector_funcs = {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.atomic_create_state = drm_atomic_helper_connector_create_state,
++#else
+ 	.reset = drm_atomic_helper_connector_reset,
++#endif
+ 	.destroy = drm_connector_cleanup,
+ 	.fill_modes = drm_helper_probe_single_connector_modes,
+ 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+@@ -394,7 +418,11 @@
+ };
+ 
+ static const struct drm_crtc_funcs appletbdrm_crtc_funcs = {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.atomic_create_state = drm_atomic_helper_crtc_create_state,
++#else
+ 	.reset = drm_atomic_helper_crtc_reset,
++#endif
+ 	.destroy = drm_crtc_cleanup,
+ 	.set_config = drm_atomic_helper_set_config,
+ 	.page_flip = drm_atomic_helper_page_flip,
