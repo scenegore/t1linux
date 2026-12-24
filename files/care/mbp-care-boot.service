@@ -1,0 +1,10 @@
+[Unit]
+Description=MBP Care: check the Mac setup after start-up, repair it, approve new kernels
+ConditionPathExists=/var/lib/mbp-care/golden/manifest.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mbp-care boot
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=45min

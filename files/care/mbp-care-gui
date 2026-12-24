@@ -1,0 +1,305 @@
+#!/usr/bin/python3
+"""Window for mbp-care: test updates, install them, repair, go back."""
+import json, os, subprocess, sys, time
+
+ENGINE = '/usr/local/bin/mbp-care'
+JOB = '/run/mbp-care/job.jsonl'
+STATUS = '/var/lib/mbp-care/status.json'
+APP_ID = 'io.github.scenegore.t1linux.Care'
+
+
+def load_status():
+    try:
+        with open(STATUS) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def notify_after_boot():
+    """Runs at login: say something only when the check at start-up found or fixed something new."""
+    with open('/proc/sys/kernel/random/boot_id') as f:
+        boot = f.read().strip()
+    for _ in range(90):
+        last = load_status().get('last', {})
+        if last.get('boot') == boot:
+            break
+        time.sleep(10)
+    else:
+        return
+    news = [r['title'] for r in last['results'] if r['level'] in ('fixed', 'warn', 'bad')]
+    if last.get('reboot'):
+        news += [r['title'] for r in last['results'] if r['level'] == 'info']
+    memo = os.path.expanduser('~/.cache/mbp-care-notified')
+    try:
+        with open(memo) as f:
+            seen = f.read()
+    except OSError:
+        seen = ''
+    text = '\n'.join(news)
+    os.makedirs(os.path.dirname(memo), exist_ok=True)
+    with open(memo, 'w') as f:
+        f.write(text)
+    if news and text != seen:
+        subprocess.run(['notify-send', '-a', 'MBP Care', '-i', APP_ID, '-u',
+                        'critical' if last['verdict'] == 'stop' else 'normal', last['summary'], '\n'.join(news[:4])])
+
+
+if '--notify' in sys.argv:
+    notify_after_boot()
+    sys.exit()
+
+import gi
+gi.require_version('Gtk', '4.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+ICONS = {'ok': ('object-select-symbolic', 'success'), 'fixed': ('object-select-symbolic', 'accent'),
+         'info': ('dialog-information-symbolic', 'dim-label'), 'warn': ('dialog-warning-symbolic', 'warning'),
+         'bad': ('dialog-error-symbolic', 'error')}
+LOOK = {'good': ('object-select-symbolic', 'success'), 'attention': ('dialog-warning-symbolic', 'warning'),
+        'stop': ('dialog-error-symbolic', 'error')}
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title='MBP Care', default_width=620, default_height=760)
+        self.pos, self.running, self.rows = 0, False, []
+
+        menu = Gio.Menu()
+        for section in ([('Save Current Setup', 'baseline'), ('Restore Changed Files', 'restore')],
+                        [('Test Next Fedora Version…', 'release'), ('Try Failed Kernel Again', 'retry')],
+                        [('Copy Report', 'report')]):
+            s = Gio.Menu()
+            for label, act in section:
+                s.append(label, f'win.{act}')
+            menu.append_section(None, s)
+        self.acts = {}
+        for name, cb in (('baseline', self.ask_baseline), ('restore', self.ask_restore), ('release', self.ask_release),
+                         ('retry', lambda *_: self.run('retry-kernel')), ('report', self.copy_report)):
+            self.acts[name] = Gio.SimpleAction.new(name, None)
+            self.acts[name].connect('activate', cb)
+            self.add_action(self.acts[name])
+
+        bar = Adw.HeaderBar()
+        bar.pack_end(Gtk.MenuButton(icon_name='open-menu-symbolic', menu_model=menu, tooltip_text='Main Menu', primary=True))
+
+        self.icon = Gtk.Image(pixel_size=64)
+        self.spinner = Adw.Spinner(width_request=64, height_request=64, visible=False)
+        self.title = Gtk.Label(css_classes=['title-1'], wrap=True, justify=Gtk.Justification.CENTER)
+        self.sub = Gtk.Label(css_classes=['dim-label'], wrap=True, justify=Gtk.Justification.CENTER)
+        self.check = self.button('Check for Updates', 'check', 'suggested-action')
+        self.install = self.button('Install Updates', 'update', 'suggested-action')
+        self.fix = self.button('Check and Repair', 'repair', None)
+        self.restart = Gtk.Button(label='Restart…', css_classes=['pill', 'suggested-action'], visible=False)
+        self.restart.connect('clicked', lambda *_: subprocess.Popen(['gnome-session-quit', '--reboot']))
+        buttons = Adw.WrapBox(child_spacing=12, line_spacing=12, align=0.5)
+        for b in (self.restart, self.install, self.check, self.fix):
+            buttons.append(b)
+
+        self.results = Adw.PreferencesGroup(title='Results')
+        self.snaps = Adw.PreferencesGroup(title='Go Back', description='The system as it was before an update. '
+                                          'Your personal files are never touched.')
+        self.snap_rows = []
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=24, margin_bottom=24, margin_start=12, margin_end=12)
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for w in (self.icon, self.spinner, self.title, self.sub):
+            head.append(w)
+        for w in (head, buttons, self.results, self.snaps):
+            box.append(w)
+        self.toasts = Adw.ToastOverlay(child=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=Adw.Clamp(child=box, maximum_size=600)))
+        view = Adw.ToolbarView(content=self.toasts)
+        view.add_top_bar(bar)
+        self.set_content(view)
+        self.connect('close-request', self.on_close)
+
+        self.show_status()
+        if subprocess.run(['systemctl', 'is-active', '-q', 'mbp-care-job.service']).returncode == 0:
+            self.follow()   # reopened while a job is running
+
+    def button(self, label, cmd, style):
+        b = Gtk.Button(label=label, css_classes=['pill'] + ([style] if style else []))
+        b.connect('clicked', lambda *_: self.run(cmd))
+        return b
+
+    def on_close(self, *_):
+        return False   # jobs run as a system service, closing is safe
+
+    # --- showing ---
+    def head(self, look, title, sub):
+        icon, css = look
+        self.icon.set_from_icon_name(icon)
+        self.icon.set_css_classes([css])
+        self.title.set_label(title)
+        self.sub.set_label(sub)
+
+    def clear(self):
+        for r in self.rows:
+            self.results.remove(r)
+        self.rows = []
+        self.results.set_visible(False)
+
+    def add_row(self, r):
+        icon, css = ICONS.get(r['level'], ICONS['info'])
+        detail = r['detail']
+        if len(detail) > 90 or '\n' in detail:
+            row = Adw.ExpanderRow(title=r['title'], use_markup=False)
+            lab = Gtk.Label(label=detail, wrap=True, wrap_mode=2, selectable=True, xalign=0, margin_top=12, margin_bottom=12,
+                            margin_start=12, margin_end=12, css_classes=['caption'])
+            row.add_row(Gtk.ListBoxRow(child=lab, activatable=False))
+        else:
+            row = Adw.ActionRow(title=r['title'], subtitle=detail, use_markup=False)
+        row.set_title_lines(0)
+        row.add_prefix(Gtk.Image(icon_name=icon, css_classes=[css]))
+        self.results.add(row)
+        self.rows.append(row)
+        self.results.set_visible(True)
+
+    def show_status(self):
+        st = load_status()
+        last = st.get('last')
+        self.clear()
+        if last:
+            when = GLib.DateTime.new_from_unix_local(last['time']).format('%e %b, %H:%M').strip()
+            what = {'check': 'Checked for updates', 'update': 'Updated', 'boot': 'Checked at start-up', 'baseline': 'Setup saved',
+                    'check-release': 'Tested the next Fedora version', 'rollback': 'Went back'}.get(last['cmd'], 'Checked')
+            self.head(LOOK[last['verdict']], last['summary'], f'{what} on {when}')
+            for r in sorted(last['results'], key=lambda r: ['bad', 'warn', 'fixed', 'info', 'ok'].index(r['level'])):
+                self.add_row(r)
+        else:
+            self.head(LOOK['good'], 'MBP Care', 'Tests updates before they are installed and repairs your Mac setup.')
+        with open('/proc/sys/kernel/random/boot_id') as f:
+            boot = f.read().strip()
+        reboot = bool(last and last.get('reboot') and last.get('boot') == boot)
+        ready = bool(last and last['cmd'] == 'check' and last['summary'].startswith('Safe to update'))
+        self.restart.set_visible(reboot)
+        self.install.set_visible(ready and not reboot)
+        self.check.set_visible(not ready and not reboot)
+        for r in self.snap_rows:
+            self.snaps.remove(r)
+        self.snap_rows = []
+        for s in st.get('snapshots', []):
+            when = GLib.DateTime.new_from_unix_local(s['time']).format('%A %e %B, %H:%M')
+            row = Adw.ActionRow(title=when, subtitle=f"Kernel {s['kernel']}", use_markup=False)
+            b = Gtk.Button(label='Go Back…', valign=Gtk.Align.CENTER)
+            b.connect('clicked', self.ask_rollback, s['name'], when)
+            row.add_suffix(b)
+            self.snaps.add(row)
+            self.snap_rows.append(row)
+        self.snaps.set_visible(bool(self.snap_rows))
+
+    def busy(self, on):
+        self.running = on
+        self.spinner.set_visible(on)
+        self.icon.set_visible(not on)
+        for w in (self.check, self.install, self.fix, self.restart, self.snaps):
+            w.set_sensitive(not on)
+        for a in self.acts.values():
+            a.set_enabled(not on)
+
+    # --- running ---
+    def run(self, *cmd):
+        if self.running:
+            return
+        self.busy(True)
+        self.title.set_label('Waiting for permission')
+        self.sub.set_label('')
+        p = Gio.Subprocess.new(['pkexec', ENGINE, 'start', *cmd], Gio.SubprocessFlags.STDERR_PIPE)
+        p.communicate_utf8_async(None, None, self.started)
+
+    def started(self, p, res):
+        _, _, err = p.communicate_utf8_finish(res)
+        if p.get_exit_status() != 0:
+            self.busy(False)
+            self.show_status()
+            if p.get_exit_status() not in (126, 127):   # 126/127: the password was not given
+                self.toasts.add_toast(Adw.Toast(title=(err or 'Could not start').strip()[:150], use_markup=False))
+            return
+        self.follow()
+
+    def follow(self):
+        self.pos, self.idle, self.last_step = 0, 0, ''
+        self.clear()
+        self.busy(True)
+        self.title.set_label('Working…')
+        self.sub.set_label('You can close this window; the work continues.')
+        GLib.timeout_add(300, self.poll)
+
+    def poll(self):
+        done = False
+        try:
+            with open(JOB) as f:
+                f.seek(self.pos)
+                data = f.read()
+        except OSError:
+            data = ''
+        cut = data.rfind('\n') + 1
+        self.pos += len(data[:cut].encode())
+        for line in data[:cut].splitlines():
+            ev = json.loads(line)
+            if ev['t'] == 'step':
+                self.title.set_label(ev['msg'])
+            elif ev['t'] == 'result':
+                self.add_row(ev)
+            elif ev['t'] == 'done':
+                done = True
+        if not done and not cut:
+            self.idle += 1
+            if self.idle % 10 == 0 and subprocess.run(['systemctl', 'is-active', '-q', 'mbp-care-job.service']).returncode:
+                if self.idle > 20:
+                    done = True   # ended without a result
+                    self.toasts.add_toast(Adw.Toast(title='The work ended unexpectedly. Use Copy Report for details.'))
+        else:
+            self.idle = 0
+        if done:
+            self.busy(False)
+            self.show_status()
+            return False
+        return True
+
+    # --- questions ---
+    def ask(self, title, body, label, cb, destructive=False, extra=None):
+        d = Adw.AlertDialog(heading=title, body=body, extra_child=extra)
+        d.add_response('no', 'Cancel')
+        d.add_response('yes', label)
+        d.set_response_appearance('yes', Adw.ResponseAppearance.DESTRUCTIVE if destructive else Adw.ResponseAppearance.SUGGESTED)
+        d.set_close_response('no')
+        d.connect('response', lambda _d, r: cb() if r == 'yes' else None)
+        d.present(self)
+
+    def ask_rollback(self, _b, name, when):
+        self.ask('Go back?', f'The system returns to how it was on {when}, after a restart. Programs and system settings '
+                 'changed since then are undone. Your personal files stay as they are.\n\nVirtual machine disks '
+                 'stored in the system folder (/var) also go back. The current system is kept on the disk.',
+                 'Go Back', lambda: self.run('rollback', name), True)
+
+    def ask_baseline(self, *_):
+        self.ask('Save the current setup?', 'From now on, repairs bring your Mac back to how it is right now. '
+                 'Only do this while everything works.', 'Save', lambda: self.run('baseline'))
+
+    def ask_restore(self, *_):
+        self.ask('Restore changed files?', 'Files of your setup that differ from the saved versions are overwritten.',
+                 'Restore', lambda: self.run('restore-changed'), True)
+
+    def ask_release(self, *_):
+        cur = next((l.split('=')[1].strip().strip('"') for l in open('/etc/os-release') if l.startswith('VERSION_ID=')), '45')
+        e = Gtk.SpinButton.new_with_range(int(cur) + 1, int(cur) + 3, 1)
+        e.set_halign(Gtk.Align.CENTER)
+        self.ask('Test which Fedora version?', 'Builds your drivers for that version and checks your extensions. '
+                 'Nothing is installed.', 'Test', lambda: self.run('check', '--release', str(int(e.get_value()))), extra=e)
+
+    def copy_report(self, *_):
+        text = subprocess.run([ENGINE, 'report'], capture_output=True, text=True).stdout
+        Gdk.Display.get_default().get_clipboard().set(text)
+        self.toasts.add_toast(Adw.Toast(title='Report copied. Paste it to someone who can help.'))
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+
+sys.exit(App().run(sys.argv))

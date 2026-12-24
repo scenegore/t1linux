@@ -1,0 +1,1238 @@
+#!/usr/bin/python3 -I
+"""MBP Care: keep a customised MacBook Pro (2016-2017, T1) on Fedora updatable.
+
+  mbp-care check            download pending updates and test them; installs nothing
+  mbp-care check --release N   test whether Fedora N would work with the drivers
+  mbp-care update           test, take a restore point, install, repair, verify
+  mbp-care repair           check this Mac and fix what can be fixed
+  mbp-care verify           the same checks, but change nothing
+  mbp-care baseline         save the current setup as the known-good one
+  mbp-care restore-changed  put back the saved version of changed files
+  mbp-care snapshots        list restore points
+  mbp-care rollback NAME    go back to a restore point (takes effect on restart)
+  mbp-care retry-kernel     forget that a kernel failed, so it is tried again
+  mbp-care report           print a text report to show to someone who can help
+
+`mbp-care start CMD` runs CMD as a system service, so closing the window or a
+desktop crash cannot interrupt an update. Standard library only, no network
+services, no AI. State: /var/lib/mbp-care. Needs root except for `report`.
+"""
+import fcntl, glob, hashlib, json, os, pwd, re, shutil, stat, subprocess, sys, time
+
+VAR = '/var/lib/mbp-care'
+GOLD = VAR + '/golden'
+STATUS = VAR + '/status.json'
+STATE = VAR + '/state.json'
+CACHE = '/var/cache/mbp-care'
+RUN = '/run/mbp-care'
+JOB = RUN + '/job.jsonl'
+SNAPDIR = 'mbp-care-snapshots'
+BLS = '/boot/loader/entries'
+BLS_OFF = '/boot/loader/mbp-care-disabled'
+RESCUE = BLS + '/mbp-care-rescue.conf'
+KEEP_SNAPS = 3
+GIB = 1 << 30
+
+# Every file in these directories that no RPM package owns belongs to the setup.
+DIRS_UNOWNED = [
+    '/etc/modprobe.d', '/etc/modules-load.d', '/etc/dracut.conf.d', '/etc/sysctl.d',
+    '/etc/udev/rules.d', '/etc/polkit-1/rules.d', '/etc/dconf/db/gdm.d',
+    '/etc/NetworkManager/dispatcher.d', '/etc/dnf/libdnf5.conf.d',
+    '/usr/lib/t1bridge', '/usr/lib/firmware/i915', '/usr/lib/udev/rules.d',
+    '/usr/lib/systemd/system-sleep', '/usr/lib/systemd/network',
+    '/usr/lib/systemd/system-preset', '/usr/lib/systemd/user-preset',
+    '/usr/local/bin', '/usr/local/libexec', '/usr/share/polkit-1/actions',
+]
+# In these, only files whose name or link target looks like ours.
+DIRS_NAMED = ['/etc/systemd/system', '/etc/systemd/user', '/usr/lib/systemd/system',
+              '/usr/lib/systemd/user', '/usr/bin', '/usr/local/share']
+OURS = re.compile(r'(^|/)(mbp-|t1bridge|t1-|io\.github\.scenegore)')
+FILES = ['/etc/xdg/monitors.xml', '/etc/kernel/cmdline', '/etc/default/grub',
+         '/etc/sysconfig/kernel', '/etc/dnf/dnf.conf',
+         '/boot/efi/EFI/refind-mbp/refind_x64.efi', '/boot/efi/EFI/refind-mbp/refind.conf']
+HOME_PATHS = ['.local/share/gnome-shell/extensions/t1-touchbar@t1linux',
+              '.local/share/gnome-shell/extensions/mbp-status@t1linux',
+              '.config/wireplumber/wireplumber.conf.d', '.config/systemd/user',
+              '.local/bin/mbp-mic-wake', '.local/share/applications/t1linux-tweaks.desktop']
+SKIP = re.compile(r'\.pre-|\.bak|~$|/__pycache__/|\.disabled|\.rpm(new|save)$')
+EXTENSIONS = ['t1-touchbar@t1linux', 'mbp-status@t1linux']
+RPMS = ['dkms', 'gcc', 'make', 'patch', 'wget2-wget', 'kernel-devel-matched', 'grubby', 'efibootmgr',
+        'btrfs-progs', 'gstreamer1-plugins-good', 'gstreamer1-plugins-base',
+        'gstreamer1-plugin-openh264', 'libnotify', 'python3-gobject', 'libadwaita']
+# An update that wants to remove one of these is stopped.
+VITAL = set(RPMS) | {'gnome-shell', 'gdm', 'mutter', 'NetworkManager', 'systemd', 'glibc', 'dracut',
+                     'grub2-efi-x64', 'shim-x64', 'wireplumber', 'pipewire', 'sudo', 'dnf5',
+                     'wpa_supplicant', 'linux-firmware', 'bluez', 'polkit', 'selinux-policy'}
+INITRAMFS_NEEDS = ['mbp_gmux_igd', 't1_cfgsel', 'mbp13_3-vbt.bin']
+ENV = {'PATH': '/usr/local/bin:/usr/bin:/usr/sbin', 'LC_ALL': 'C.UTF-8', 'HOME': '/root'}
+
+
+class Stop(Exception):
+    """A problem that ends the command; the text is shown to the user."""
+
+
+# --- small helpers ---------------------------------------------------------------------
+
+def sh(*cmd, timeout=900, stdin=None):
+    """Run a command; (exit code, output with stderr)."""
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, input=stdin,
+                           stdin=None if stdin is not None else subprocess.DEVNULL,
+                           errors='replace', timeout=timeout, env=ENV, cwd='/')
+        return p.returncode, p.stdout
+    except FileNotFoundError:
+        return 127, f'{cmd[0]}: not found'
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or b''
+        return 124, (out if isinstance(out, str) else out.decode(errors='replace')) + '\n(timed out)'
+
+
+def read(path, default=''):
+    try:
+        with open(path, errors='replace') as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data, mode=0o644):
+    tmp = path + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(data, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def tail(text, n=15):
+    return '\n'.join([l for l in text.splitlines() if l.strip()][-n:])
+
+
+def vkey(v):
+    return [int(x) for x in re.findall(r'\d+', v)]
+
+
+def plural(n, word):
+    return f'{n} {word}' + ('' if n == 1 else 's')
+
+
+class Out:
+    """Progress and results: terminal, plus the job file the window follows."""
+    def __init__(self):
+        self.job = None
+        self.results = []
+        self.reboot = False
+
+    def _emit(self, ev):
+        if self.job:
+            self.job.write(json.dumps(ev) + '\n')
+            self.job.flush()
+
+    def step(self, msg):
+        print(f'... {msg}', flush=True)
+        self._emit({'t': 'step', 'msg': msg})
+
+    def add(self, level, title, detail=''):
+        """level: ok, info, fixed, warn, bad"""
+        self.results.append({'level': level, 'title': title, 'detail': detail})
+        print(f'{level.upper():5} {title}' + (f'\n      ' + detail.replace('\n', '\n      ') if detail else ''), flush=True)
+        self._emit({'t': 'result', 'level': level, 'title': title, 'detail': detail})
+
+    def done(self, cmd, verdict, summary):
+        """verdict: good, attention, stop"""
+        ev = {'t': 'done', 'cmd': cmd, 'verdict': verdict, 'summary': summary, 'reboot': self.reboot}
+        print(f'\n== {summary}', flush=True)
+        st = load(STATUS, {})
+        st['last'] = {'cmd': cmd, 'verdict': verdict, 'summary': summary, 'reboot': self.reboot,
+                      'time': int(time.time()), 'boot': read('/proc/sys/kernel/random/boot_id').strip(),
+                      'results': self.results}
+        st['snapshots'] = [s for s in list_snaps()]
+        st['bad_kernels'] = load(STATE, {}).get('bad_kernels', {})
+        save(STATUS, st)
+        self._emit(ev)
+
+    def worst(self):
+        lv = {r['level'] for r in self.results}
+        return 'bad' if 'bad' in lv else 'warn' if 'warn' in lv else 'ok'
+
+
+out = Out()
+
+
+# --- kernels ---------------------------------------------------------------------------
+
+def kernels():
+    """Installed kernels, oldest first."""
+    ks = [os.path.basename(p)[8:] for p in glob.glob('/boot/vmlinuz-*') if 'rescue' not in p]
+    return sorted((k for k in ks if os.path.isdir(f'/usr/lib/modules/{k}')), key=vkey)
+
+
+def entry_id(k):
+    return f"{read('/etc/machine-id').strip()}-{k}"
+
+
+def grubenv():
+    return dict(l.split('=', 1) for l in sh('grub2-editenv', 'list')[1].splitlines() if '=' in l)
+
+
+def default_kernel():
+    e = grubenv().get('saved_entry', '')
+    pre = read('/etc/machine-id').strip() + '-'
+    return e[len(pre):] if e.startswith(pre) else None
+
+
+def set_default(k):
+    rc, o = sh('grub2-editenv', '-', 'set', f'saved_entry={entry_id(k)}')
+    if rc or default_kernel() != k:
+        raise Stop(f'Could not make kernel {k} the default: {tail(o, 3)}')
+
+
+def dkms_missing(k, want):
+    """Drivers of the saved setup that are not installed for kernel k."""
+    have = set(re.findall(r'^([^,]+), [^,]+, [^:]+: installed', sh('dkms', 'status', '-k', k)[1], re.M))
+    return [m for m in want if m not in have]
+
+
+def initramfs_missing(k):
+    rc, o = sh('lsinitrd', f'/boot/initramfs-{k}.img')
+    if rc:
+        return ['(unreadable or missing)']
+    return [n for n in INITRAMFS_NEEDS if n not in o and n.replace('_', '-') not in o]
+
+
+# --- restore points --------------------------------------------------------------------
+
+class Top:
+    """The top level of the btrfs disk, mounted privately while in use."""
+    def __enter__(self):
+        os.makedirs(RUN + '/top', exist_ok=True)
+        src = sh('findmnt', '-no', 'SOURCE', '/')[1].strip().split('[')[0]
+        rc, o = sh('mount', '-t', 'btrfs', '-o', 'subvolid=5', src, RUN + '/top')
+        if rc:
+            raise Stop(f'Could not open the disk for restore points: {o}')
+        return RUN + '/top'
+
+    def __exit__(self, *a):
+        sh('umount', RUN + '/top')
+
+
+def root_subvol():
+    return sh('findmnt', '-no', 'FSROOT', '/')[1].strip().lstrip('/')
+
+
+def list_snaps():
+    return sorted(load(STATE, {}).get('snapshots', []), key=lambda s: s['time'], reverse=True)
+
+
+def take_snapshot(why):
+    name = time.strftime('%Y-%m-%d_%H-%M-%S')
+    if root_subvol() != 'root':
+        raise Stop('This is the rescue system, so no restore point can be made here.')
+    with Top() as top:
+        os.makedirs(f'{top}/{SNAPDIR}', mode=0o700, exist_ok=True)
+        rc, o = sh('btrfs', 'subvolume', 'snapshot', f'{top}/root', f'{top}/{SNAPDIR}/{name}')
+        if rc:
+            raise Stop(f'Could not make a restore point: {o}')
+        st = load(STATE, {})
+        snaps = st.get('snapshots', []) + [{'name': name, 'time': int(time.time()), 'why': why,
+                                            'kernel': default_kernel() or os.uname().release}]
+        while len(snaps) > KEEP_SNAPS:
+            old = snaps[0]['name']
+            if re.fullmatch(r'[\d_-]+', old) and os.path.isdir(f'{top}/{SNAPDIR}/{old}'):
+                rc, o = sh('btrfs', 'subvolume', 'delete', f'{top}/{SNAPDIR}/{old}')
+                if rc:
+                    out.add('warn', f'Old restore point {old} could not be removed', o)
+                    break
+            snaps.pop(0)
+        st['snapshots'] = snaps
+        save(STATE, st)
+    write_rescue(snaps[-1])
+    return name
+
+
+def write_rescue(snap):
+    """Boot menu entry that starts the system as it was before the last update."""
+    src = f"{BLS}/{entry_id(snap['kernel'])}.conf"
+    text = read(src)
+    if 'rootflags=subvol=root' not in text:
+        out.add('warn', 'No rescue entry in the boot menu', f'{src} has no rootflags=subvol=root')
+        return
+    text = re.sub(r'rootflags=subvol=root\b', f"rootflags=subvol={SNAPDIR}/{snap['name']}", text)
+    text = re.sub(r'(?m)^title .*', f"title Rescue: before the update of {snap['name'][:10]}", text)
+    text = re.sub(r'(?m)^version .*', 'version 0-mbp-care-rescue', text)
+    with open(RESCUE + '.tmp', 'w') as f:
+        f.write(text)
+    os.replace(RESCUE + '.tmp', RESCUE)
+    sh('restorecon', RESCUE)
+
+
+def rollback(name):
+    st = load(STATE, {})
+    with Top() as top:
+        src = f'{top}/{SNAPDIR}/{name}'
+        if not re.fullmatch(r'[\d_-]+', name) or not os.path.isdir(src + '/usr/lib/modules'):
+            raise Stop(f'There is no restore point called {name}.')
+        meta = next((s for s in list_snaps() if s['name'] == name), {})
+        usable = [os.path.basename(p)[8:] for p in glob.glob('/boot/vmlinuz-*')]
+        usable = sorted((k for k in usable if os.path.isfile(f'{src}/usr/lib/modules/{k}/modules.dep')
+                         and os.path.exists(f'/boot/initramfs-{k}.img')), key=vkey)
+        if not usable:
+            raise Stop('None of the installed kernels fits that restore point. Nothing was changed.')
+        k = meta.get('kernel') if meta.get('kernel') in usable else usable[-1]
+        old = f"{SNAPDIR}/replaced_{time.strftime('%Y-%m-%d_%H-%M-%S')}"
+        out.step('Switching to the restore point')
+        os.rename(f'{top}/root', f'{top}/{old}')
+        rc, o = sh('btrfs', 'subvolume', 'snapshot', src, f'{top}/root')
+        if rc:
+            os.rename(f'{top}/{old}', f'{top}/root')
+            raise Stop(f'Going back failed, so nothing was changed: {o}')
+        # Keep what this tool knows; the restore point holds an older copy.
+        os.makedirs(os.path.dirname(f'{top}/root{STATE}'), exist_ok=True)
+        st['replaced'] = st.get('replaced', []) + [old]
+        st.pop('armed', None)
+        save(f'{top}/root{STATE}', st)
+        save(STATE, st)
+    # Boot entries of kernels that the restored system has no modules for.
+    os.makedirs(BLS_OFF, exist_ok=True)
+    for p in glob.glob('/boot/vmlinuz-*'):
+        kk = os.path.basename(p)[8:]
+        conf = f'{BLS}/{entry_id(kk)}.conf'
+        if kk not in usable and 'rescue' not in kk and os.path.exists(conf):
+            shutil.move(conf, BLS_OFF)
+    set_default(k)
+    sh('grub2-editenv', '-', 'unset', 'next_entry')
+    out.reboot = True
+    out.add('fixed', f'Went back to {name}', f'It starts with kernel {k}. Your personal files are untouched. '
+            f'The system as it was just now is kept on the disk as {old}.')
+
+
+# --- the saved known-good setup --------------------------------------------------------
+
+def owner():
+    """The person whose desktop this is."""
+    uid = int(os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or 1000)
+    return pwd.getpwuid(uid if uid >= 1000 else 1000)
+
+
+def setup_paths(user):
+    found, cand = [], []
+    def walk(d):
+        for r, ds, fs in os.walk(d):
+            for n in fs + [x for x in ds if os.path.islink(os.path.join(r, x))]:
+                p = os.path.join(r, n)
+                if not SKIP.search(p):
+                    yield p
+    for d in DIRS_UNOWNED:
+        cand += walk(d)
+    for d in DIRS_NAMED:
+        for p in walk(d):
+            if OURS.search(p[len(d):]) or (os.path.islink(p) and OURS.search(os.readlink(p))):
+                cand.append(p)
+    if cand:
+        for i in range(0, len(cand), 500):
+            part = cand[i:i + 500]
+            # one line per file, in order; unowned files say so
+            for l in sh('rpm', '-qf', '--qf', '', *part)[1].splitlines():
+                m = re.match(r'(?:error: )?file (.*) is not owned by any package', l)
+                if m:
+                    found.append(m[1])
+    found += [f for f in FILES if os.path.exists(f)]
+    for m in glob.glob('/var/lib/dkms/*/*/source'):
+        found += walk(os.path.realpath(m))
+    for h in HOME_PATHS:
+        p = os.path.join(user.pw_dir, h)
+        if os.path.isdir(p):
+            found += walk(p)
+        elif os.path.exists(p):
+            found.append(p)
+    return sorted(set(found))
+
+
+def describe(p):
+    s = os.lstat(p)
+    d = {'mode': stat.S_IMODE(s.st_mode), 'uid': s.st_uid, 'gid': s.st_gid}
+    if stat.S_ISLNK(s.st_mode):
+        d['link'] = os.readlink(p)
+    elif stat.S_ISREG(s.st_mode):
+        with open(p, 'rb') as f:
+            d['sha'] = hashlib.file_digest(f, 'sha256').hexdigest()
+    else:
+        return None
+    return d
+
+
+def custom_elfs(paths):
+    r = []
+    for p in paths:
+        if p.startswith(('/usr/bin/', '/usr/lib/t1bridge/', '/usr/local/')) and not os.path.islink(p):
+            with open(p, 'rb') as f:
+                if f.read(4) == b'\x7fELF':
+                    r.append(p)
+    return r
+
+
+def ldd(p):
+    """{soname: path or None}"""
+    r = {}
+    for l in sh('ldd', p)[1].splitlines():
+        m = re.match(r'\s*(\S+) => (not found|/\S+)', l)
+        if m:
+            r[m[1]] = None if m[2] == 'not found' else m[2]
+    return r
+
+
+def units(*args):
+    return [l.split() for l in sh('systemctl', *args, '--plain', '--no-legend', '--no-pager')[1].splitlines() if l.strip()]
+
+
+def loaded_custom():
+    r = []
+    for l in read('/proc/modules').splitlines():
+        m = l.split()[0]
+        p = sh('modinfo', '-n', m)[1]
+        if '/extra/' in p or '/updates/' in p:
+            r.append(m)
+    return sorted(r)
+
+
+def baseline():
+    user = owner()
+    out.step('Saving the current setup')
+    paths = setup_paths(user)
+    new = GOLD + '.new'
+    shutil.rmtree(new, ignore_errors=True)
+    os.makedirs(new + '/files', mode=0o700)
+    os.makedirs(new + '/libs')
+    os.makedirs(new + '/semodules')
+    files = {}
+    for p in paths:
+        d = describe(p)
+        if d is None:
+            continue
+        files[p] = d
+        if 'sha' in d:
+            dst = new + '/files' + p
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(p, dst)
+    libs = {}
+    for e in custom_elfs(paths):
+        for so, path in ldd(e).items():
+            if path and not re.match(r'(libc|libm|libresolv|libdl|libpthread|ld-linux.*)\.so', so):
+                libs[so] = path
+    for so, path in libs.items():
+        shutil.copyfile(os.path.realpath(path), f'{new}/libs/{so}')
+    sems = []
+    for l in sh('semodule', '-lfull')[1].splitlines():
+        f = l.split()
+        if len(f) >= 3 and f[0] == '400' and not f[1].startswith('extra_'):
+            src = f'/var/lib/selinux/targeted/active/modules/400/{f[1]}/cil'
+            rc, cil = sh('sh', '-c', 'f="$1"; bzip2 -dc "$f" 2>/dev/null || cat "$f"', 'x', src)
+            if rc == 0 and cil.strip():
+                with open(f'{new}/semodules/{f[1]}.cil', 'w') as o:
+                    o.write(cil)
+                sems.append(f[1])
+    running = [u[0] for u in units('list-units', '--state=active') if OURS.match(u[0]) and 'mbp-care' not in u[0]]
+    keep = [u for u in running if sh('systemctl', 'show', '-p', 'Type', '--value', u)[1].strip() != 'oneshot']
+    exts = enabled_extensions(user)
+    manifest = {
+        'time': int(time.time()), 'user': user.pw_name, 'files': files, 'semodules': sems,
+        'dkms': sorted(set(re.findall(r'^([^,]+), [^,]+, [^:]+: installed', sh('dkms', 'status')[1], re.M))),
+        'units': keep, 'known_failed': [u[0] for u in units('list-units', '--state=failed')],
+        'modules': loaded_custom(), 'libs': sorted(libs),
+        'extensions': [e for e in EXTENSIONS if exts is None or e in exts],
+        'rpms': [r for r in RPMS if sh('rpm', '-q', r)[0] == 0],
+        'sound': 'CS8409' in read('/proc/asound/cards') + ''.join(read(p) for p in glob.glob('/proc/asound/card*/codec*')),
+    }
+    save(new + '/manifest.json', manifest, 0o600)
+    old = GOLD + '.previous'
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.isdir(GOLD):
+        os.rename(GOLD, old)
+    os.rename(new, GOLD)
+    out.add('ok', 'Current setup saved as the known-good one',
+            f"{len(files)} files, {plural(len(manifest['dkms']), 'driver package')}, {plural(len(keep), 'service')}")
+
+
+def manifest():
+    m = load(GOLD + '/manifest.json', None)
+    if not m:
+        raise Stop('No saved setup yet. Run "Save current setup" once while everything works.')
+    return m
+
+
+# --- the user's desktop session ----------------------------------------------------------
+
+def as_user(user, *cmd, timeout=30):
+    rt = f'/run/user/{user.pw_uid}'
+    if not os.path.exists(rt + '/bus'):
+        return 127, ''
+    return sh('runuser', '-u', user.pw_name, '--', 'env', f'XDG_RUNTIME_DIR={rt}', f'HOME={user.pw_dir}',
+              f'DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus', *cmd, timeout=timeout)
+
+
+def enabled_extensions(user):
+    rc, o = as_user(user, 'gnome-extensions', 'list', '--enabled')
+    return None if rc else o.split()
+
+
+# --- checks and repairs --------------------------------------------------------------------
+
+def restore_file(p, d, user):
+    """Put one file of the saved setup back."""
+    src = GOLD + '/files' + p
+    if p.startswith(user.pw_dir + '/'):
+        # Written as the user, so links in the home folder cannot redirect root.
+        if 'link' in d:
+            return sh('runuser', '-u', user.pw_name, '--', 'sh', '-c',
+                      'mkdir -p "$(dirname "$1")" && ln -sfn "$2" "$1"', 'x', p, d['link'])[0] == 0
+        with open(src, 'rb') as f:
+            r = subprocess.run(['runuser', '-u', user.pw_name, '--', 'sh', '-c',
+                                'mkdir -p "$(dirname "$1")" && cat >"$1.mbpcare" && chmod "$2" "$1.mbpcare" && mv -f "$1.mbpcare" "$1"',
+                                'x', p, oct(d['mode'])[2:]], stdin=f, env=ENV, cwd='/', capture_output=True)
+        return r.returncode == 0
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + '.mbpcare'
+    if 'link' in d:
+        os.symlink(d['link'], tmp)
+        os.lchown(tmp, d['uid'], d['gid'])
+    else:
+        shutil.copyfile(src, tmp)
+        try:
+            os.chown(tmp, d['uid'], d['gid'])
+            os.chmod(tmp, d['mode'])
+        except PermissionError:
+            if not p.startswith('/boot/efi/'):   # FAT has no owners
+                raise
+    os.replace(tmp, p)
+    sh('restorecon', '-F', p)
+    return True
+
+
+def after_restore(paths):
+    j = '\n'.join(paths)
+    if '/systemd/' in j:
+        sh('systemctl', 'daemon-reload')
+    if '/udev/' in j:
+        sh('udevadm', 'control', '--reload')
+    if '/dconf/' in j:
+        sh('dconf', 'update')
+    if '/sysctl.d/' in j:
+        for p in paths:
+            if '/sysctl.d/' in p:
+                sh('sysctl', '-p', p)
+
+
+def check_files(m, user, fix, restore_changed=False):
+    missing, changed = [], []
+    for p, d in m['files'].items():
+        try:
+            cur = describe(p)
+        except OSError:
+            missing.append(p)
+            continue
+        if cur is None or cur.get('sha') != d.get('sha') or cur.get('link') != d.get('link'):
+            changed.append(p)
+        elif cur['mode'] != d['mode'] and 'link' not in d and not p.startswith('/boot/efi/'):
+            changed.append(p)
+    todo = (missing if fix else []) + (changed if restore_changed else [])
+    good, failed = [], []
+    for p in todo:
+        try:
+            (good if restore_file(p, m['files'][p], user) else failed).append(p)
+        except OSError as e:
+            failed.append(f'{p}: {e}')
+    if good:
+        after_restore(good)
+        out.add('fixed', f"Put back {plural(len(good), 'file')} of your setup", '\n'.join(good[:30]))
+    if failed:
+        out.add('bad', f"{plural(len(failed), 'file')} could not be put back", '\n'.join(failed[:30]))
+    if missing and not fix:
+        out.add('warn', f"{plural(len(missing), 'file')} of your setup missing",
+                '\n'.join(missing[:30]) + '\n"Check and repair" puts them back.')
+    if changed and not restore_changed:
+        out.add('warn', f"{plural(len(changed), 'file')} changed since the setup was saved", '\n'.join(changed[:30]) +
+                '\nIf you changed them on purpose, use "Save current setup". Otherwise use "Restore changed files".')
+    if not (missing or changed):
+        out.add('ok', 'All files of your setup are in place', f"{len(m['files'])} files checked")
+
+
+def check_kernels(m, fix):
+    """Every installed kernel needs all drivers; the default must be complete."""
+    dflt, bad = default_kernel(), []
+    for k in reversed(kernels()):
+        miss = dkms_missing(k, m['dkms'])
+        if miss and fix:
+            out.step(f'Building drivers for kernel {k}')
+            if not os.path.exists(f'/usr/lib/modules/{k}/build/Makefile'):
+                sh('dnf', '-y', 'install', f'kernel-devel-{k}')
+            log = ''
+            for mod in miss:
+                rc, o = sh('dkms', 'install', mod, '-k', k, timeout=1200)
+                if rc:
+                    log += f'{mod}:\n{tail(o, 8)}\n'
+            miss = dkms_missing(k, m['dkms'])
+            if not miss:
+                out.add('fixed', f'Built the missing drivers for kernel {k}')
+        if miss:
+            bad.append(k)
+            out.add('bad' if k in (dflt, os.uname().release) else 'warn', f'Kernel {k} lacks drivers: ' + ', '.join(miss),
+                    log if fix else 'Use "Check and repair" to build them.')
+            continue
+        if k == dflt or k == kernels()[-1]:
+            im = initramfs_missing(k)
+            if im and fix:
+                out.step(f'Rebuilding the start-up image of kernel {k}')
+                sh('dracut', '--force', '--kver', k)
+                im = initramfs_missing(k)
+                if not im:
+                    out.add('fixed', f'Rebuilt the start-up image of kernel {k}')
+            if im:
+                bad.append(k)
+                out.add('bad', f'The start-up image of kernel {k} is incomplete', ', '.join(im))
+    if not bad:
+        out.add('ok', 'All drivers are built for every kernel', ', '.join(kernels()))
+    good = [k for k in kernels() if k not in bad and k not in load(STATE, {}).get('bad_kernels', {})]
+    if dflt not in good and good:
+        if fix:
+            # prefer the running kernel: it is known to start
+            k = os.uname().release if os.uname().release in good else good[-1]
+            set_default(k)
+            out.add('fixed', f'Kernel {k} is now the default', f'{dflt} is not usable with your drivers.')
+        else:
+            out.add('bad', f'The default kernel {dflt} is not usable')
+    return bad
+
+
+def check_libs(m, fix):
+    """Private helpers (Touch Bar, Touch ID) are linked to system libraries that updates replace."""
+    miss = {}
+    for e in custom_elfs([p for p in m['files'] if os.path.exists(p)]):
+        for so, path in ldd(e).items():
+            if path is None:
+                miss.setdefault(so, []).append(e)
+    if not miss:
+        out.add('ok', 'Touch Bar and Touch ID programs find their libraries')
+        return
+    if fix:
+        d = '/usr/local/lib64/mbp-care'
+        os.makedirs(d, exist_ok=True)
+        # The libraries the missing ones need may be gone too; ldconfig only adds
+        # names the system no longer has, because this directory comes last.
+        for so in miss:
+            if os.path.exists(f'{GOLD}/libs/{so}'):
+                shutil.copyfile(f'{GOLD}/libs/{so}', f'{d}/{so}')
+                os.chmod(f'{d}/{so}', 0o755)
+        with open('/etc/ld.so.conf.d/zz-mbp-care.conf', 'w') as f:
+            f.write(d + '\n')
+        sh('restorecon', '-R', d, '/etc/ld.so.conf.d/zz-mbp-care.conf')
+        sh('ldconfig')
+        still = {so for es in miss.values() for e in es for so, p in ldd(e).items() if p is None}
+        if not still:
+            for u in m['units']:
+                if u.startswith('t1') and u.endswith('.service'):
+                    sh('systemctl', 'restart', u)
+            out.add('fixed', 'Kept old libraries that an update removed', ', '.join(miss) +
+                    '\nThey no longer get security fixes, so the programs should be rebuilt some day.')
+            return
+        miss = {s: miss.get(s, []) for s in still}
+    out.add('bad', 'Libraries are missing for ' + ', '.join(sorted({os.path.basename(e) for es in miss.values() for e in es})),
+            ', '.join(miss))
+
+
+def check_services(m, fix):
+    known = set(m['known_failed'])
+    failed = [u[0] for u in units('list-units', '--state=failed') if u[0] not in known]
+    down = [u for u in m['units'] if '@' not in u and
+            sh('systemctl', 'is-active', u)[1].strip() not in ('active', 'activating', 'reloading')]
+    todo = sorted(set(down) | {u for u in failed if OURS.match(u)})
+    if todo and fix:
+        for u in todo:
+            sh('systemctl', 'reset-failed', u)
+            sh('systemctl', 'restart', u, timeout=120)
+        time.sleep(4)
+        ok = [u for u in todo if sh('systemctl', 'is-failed', u)[0] != 0 and
+              (u not in m['units'] or sh('systemctl', 'is-active', u)[0] == 0)]
+        if ok:
+            out.add('fixed', f"Restarted {plural(len(ok), 'service')}", ', '.join(ok))
+        todo = [u for u in todo if u not in ok]
+        failed = [u for u in failed if u not in ok]
+    for u in todo:
+        out.add('bad', f'{u} is not running', tail(sh('journalctl', '-b', '-u', u, '-n', '8', '--no-pager', '-o', 'cat')[1], 8))
+    other = [u for u in failed if u not in todo]
+    if other:
+        out.add('warn', f"{plural(len(other), 'other service')} failed", ', '.join(other))
+    if not todo and not other:
+        out.add('ok', 'All services are running', f"{len(m['units'])} checked" +
+                (f"; ignored, failed before too: {', '.join(sorted(known))}" if known else ''))
+
+
+def check_hardware(m, fix):
+    missing = [x for x in m['modules'] if not os.path.isdir(f'/sys/module/{x}')]
+    if missing and fix:
+        for x in missing:
+            sh('modprobe', x)
+        left = [x for x in missing if not os.path.isdir(f'/sys/module/{x}')]
+        if len(left) < len(missing):
+            out.add('fixed', 'Loaded drivers: ' + ', '.join(x for x in missing if x not in left))
+        missing = left
+    if missing:
+        out.add('bad', 'Drivers not loaded: ' + ', '.join(missing))
+    prob = []
+    drv = {os.path.basename(os.path.realpath(p)) for p in glob.glob('/sys/bus/pci/devices/*/driver')}
+    if 'i915' not in drv and 'xe' not in drv:
+        prob.append('Intel graphics')
+    if os.path.exists('/sys/bus/pci/devices/0000:01:00.0') and 'amdgpu' not in drv:
+        prob.append('Radeon graphics')
+    if m.get('sound') and not any('CS8409' in read(p) for p in glob.glob('/proc/asound/card*/codec*')):
+        prob.append('built-in speakers and microphone')
+    if not glob.glob('/sys/class/net/wl*'):
+        prob.append('Wi-Fi')
+    if not glob.glob('/sys/class/bluetooth/hci*'):
+        prob.append('Bluetooth')
+    if prob:
+        out.add('bad', 'Not detected: ' + ', '.join(prob), 'If this began after an update, use "Go back".')
+    elif not missing:
+        out.add('ok', 'Graphics, sound, Wi-Fi, Bluetooth and custom drivers are all present')
+    return not prob and not missing
+
+
+def check_misc(m, user, fix):
+    # packages the setup needs
+    gone = [r for r in m['rpms'] if sh('rpm', '-q', r)[0]]
+    if gone and fix:
+        sh('dnf', '-y', 'install', *gone)
+        left = [r for r in gone if sh('rpm', '-q', r)[0]]
+        if len(left) < len(gone):
+            out.add('fixed', 'Reinstalled ' + ', '.join(r for r in gone if r not in left))
+        gone = left
+    if gone:
+        out.add('bad', 'Needed packages are missing: ' + ', '.join(gone))
+    # SELinux rules for Touch ID
+    have = sh('semodule', '-lfull')[1]
+    for s in m['semodules']:
+        if not re.search(rf'^400\s+{re.escape(s)}\s', have, re.M):
+            if fix and sh('semodule', '-X', '400', '-i', f'{GOLD}/semodules/{s}.cil')[0] == 0:
+                out.add('fixed', f'Put back the security rule {s}')
+            else:
+                out.add('bad', f'The security rule {s} is missing')
+    den = [l for l in sh('journalctl', '-b', '--no-pager', '-o', 'cat', '-g', 'avc: +denied')[1].splitlines()
+           if re.search(r'comm="(t1|mbp)', l)]
+    if den:
+        out.add('warn', 'Security rules blocked one of your helpers', '\n'.join(sorted(set(den))[-5:]))
+    # settings that must be live
+    for p in m['files']:
+        if p.startswith('/etc/sysctl.d/'):
+            for l in read(p).splitlines():
+                if '=' in l and not l.lstrip().startswith(('#', ';')):
+                    k, v = (x.strip() for x in l.split('=', 1))
+                    k = k.lstrip('-')
+                    if ' '.join(sh('sysctl', '-n', k)[1].split()) != ' '.join(v.split()):
+                        if fix and sh('sysctl', '-w', f'{k}={v}')[0] == 0:
+                            out.add('fixed', f'Set {k} again')
+                        else:
+                            out.add('warn', f'{k} does not have the saved value')
+    # Mac start-up order: rEFInd first, or the Intel graphics are lost
+    efi = sh('efibootmgr')[1]
+    def first_ok(t):
+        o = re.search(r'BootOrder: (\w+)', t)
+        return bool(o and re.search(rf'^Boot{o[1]}\S* .*rEFInd', t, re.M))
+    if '/boot/efi/EFI/refind-mbp/refind_x64.efi' in m['files']:
+        if not first_ok(efi) and fix:
+            sh('systemctl', 'restart', 'mbp-bootorder.service')
+            if first_ok(sh('efibootmgr')[1]):
+                out.add('fixed', 'Put the start-up order back')
+        if not first_ok(sh('efibootmgr')[1]):
+            out.add('bad', 'rEFInd is not first in the start-up order', tail(efi))
+    # desktop extensions
+    on = enabled_extensions(user)
+    if on is not None:
+        for e in m['extensions']:
+            info = as_user(user, 'gnome-extensions', 'info', e)[1]
+            state = (re.search(r'State: (.*)', info) or [0, 'missing'])[1]
+            if state == 'ACTIVE':
+                continue
+            if fix and state in ('INACTIVE', 'DISABLED', 'INITIALIZED'):
+                as_user(user, 'gnome-extensions', 'enable', e)
+                out.add('fixed', f'Turned the extension {e} back on')
+            else:
+                out.add('bad' if state != 'missing' else 'warn', f'The extension {e} is not running (state: {state.lower()})',
+                        'It may not support this GNOME version yet.' if state == 'OUT OF DATE' else 'Log out and back in, then check again.')
+    # disk
+    rc, o = sh('btrfs', 'device', 'stats', '/')
+    errs = [l for l in o.splitlines() if not re.search(r'\s0$', l)]
+    if rc == 0 and errs:
+        out.add('warn', 'The disk has reported errors', '\n'.join(errs) + '\nMake sure you have a backup.')
+    for d, need in (('/', 10 * GIB), ('/boot', GIB // 2)):
+        free = shutil.disk_usage(d).free
+        if free < need:
+            out.add('warn', f'Little space left on {d}', f'{free / GIB:.1f} GB free')
+    end = (re.search(r'SUPPORT_END=(\S+)', read('/etc/os-release')) or [0, ''])[1]
+    if end:
+        days = (time.mktime(time.strptime(end, '%Y-%m-%d')) - time.time()) / 86400
+        if days < 60:
+            out.add('warn', f'This Fedora version stops getting updates on {end}',
+                    'Test the next version from the menu, then upgrade in the Software app.')
+
+
+def checks(fix, all_files=True, restore_changed=False):
+    m = manifest()
+    user = pwd.getpwnam(m['user'])
+    if root_subvol() != 'root':
+        out.add('warn', 'You are in the rescue system', 'Use "Go back" on the newest restore point to make it permanent, '
+                'or restart to return to the normal system.')
+        fix = False
+    out.step('Checking the files of your setup')
+    check_files(m, user, fix and all_files, restore_changed)
+    out.step('Checking drivers and kernels')
+    bad = check_kernels(m, fix)
+    out.step('Checking services and hardware')
+    check_libs(m, fix)
+    hw = check_hardware(m, fix)
+    check_services(m, fix)
+    check_misc(m, user, fix)
+    if fix:
+        promote(m, bad, hw)
+
+
+def promote(m, bad, hw):
+    """A new kernel gets one trial start. It becomes the default only after it passed the checks."""
+    st, run, dflt = load(STATE, {}), os.uname().release, default_kernel()
+    badk = st.setdefault('bad_kernels', {})
+    armed = st.get('armed')
+    boot = read('/proc/sys/kernel/random/boot_id').strip()
+    healthy = hw and out.worst() != 'bad' and sh('systemctl', 'is-active', 'graphical.target')[0] == 0
+    if run != dflt and run in kernels() and vkey(run) > vkey(dflt or '0'):
+        if healthy and run not in bad:
+            set_default(run)
+            badk.pop(run, None)
+            st.pop('armed', None)
+            out.add('fixed', f'New kernel {run} works and is now the default')
+        elif armed and armed['kernel'] == run:
+            badk[run] = 'started, but the checks failed'
+            st.pop('armed', None)
+            out.reboot = True
+            out.add('bad', f'New kernel {run} has problems', f'Restart to return to {dflt}, which works.')
+    elif armed and armed['boot'] != boot and run != armed['kernel'] and not grubenv().get('next_entry'):
+        # it was tried and we are not in it: it hung, or an offline update used the turn
+        off = sh('journalctl', '-b', '-1', '-q', '--no-pager', '-n', '1', '-u', 'dnf5-offline-transaction.service',
+                 '-u', 'packagekit-offline-update.service')[1].strip()
+        if not off:
+            badk[armed['kernel']] = 'did not start properly'
+            out.add('warn', f"New kernel {armed['kernel']} did not start properly", f'You are back on {run}. The new one will '
+                    'not be tried again unless you choose "Try failed kernel again".')
+        st.pop('armed', None)
+    save(STATE, st)
+    dflt = default_kernel()
+    new = [k for k in kernels() if vkey(k) > vkey(dflt or '0') and k not in bad and k not in badk and k != run]
+    if new and not st.get('armed'):
+        k = new[-1]
+        rc, o = sh('grub2-reboot', entry_id(k))
+        if rc == 0 and os.path.exists(f'{BLS}/{entry_id(k)}.conf'):
+            st['armed'] = {'kernel': k, 'boot': boot}
+            save(STATE, st)
+            out.reboot = True
+            out.add('info', f'New kernel {k} will be tried at the next restart',
+                    f'If it hangs, hold the power button for 10 seconds and start again: you return to {dflt} by itself.')
+        else:
+            out.add('warn', f'Kernel {k} could not be set up for a trial start', o)
+
+
+# --- testing updates before installing -------------------------------------------------------
+
+TRIAL = r'''
+set -u
+K=$1 W=$2; shift 2
+mkdir -p "$W/newlibs"; cp -P "$W"/x/usr/lib64/lib{opcodes,bfd,sframe}*.so* "$W/newlibs/" 2>/dev/null
+for d in usr/src usr/lib/modules var/lib/dkms var/cache/snd_hda_macbookpro var/tmp; do
+  n=$W/${d//\//_}; mkdir -p "/$d" "$n.u" "$n.w"
+  mount -t overlay overlay -o "lowerdir=/$d,upperdir=$n.u,workdir=$n.w" "/$d" || exit 90
+done
+cp -a "$W/x/usr/src/kernels/$K" /usr/src/kernels/ || exit 91
+mkdir -p "/usr/lib/modules/$K"
+cp -a "$W"/x/lib/modules/$K/. "/usr/lib/modules/$K/" 2>/dev/null || cp -a "$W"/x/usr/lib/modules/$K/. "/usr/lib/modules/$K/" || exit 92
+ln -sfn "/usr/src/kernels/$K" "/usr/lib/modules/$K/build"
+ln -sfn build "/usr/lib/modules/$K/source"
+for m in "$@"; do
+  ( LD_LIBRARY_PATH=$W/newlibs dkms build "$m" -k "$K" >"$W/${m%%/*}.log" 2>&1; echo $? >"$W/${m%%/*}.rc" ) &
+done
+wait
+dkms status -k "$K" >"$W/status"
+'''
+
+
+def trial_build(k, rpmdir, want):
+    """Build all drivers for a kernel that is not installed, in a private copy-on-write view.
+    Returns {driver: log of the failure}."""
+    w = CACHE + '/trial'
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w + '/x', mode=0o700)
+    for n in ('kernel-devel', 'kernel-core'):
+        f = f'{rpmdir}/{n}-{k}.rpm'
+        if not os.path.exists(f):
+            raise Stop(f'{os.path.basename(f)} is missing from the download.')
+        rc, o = sh('sh', '-c', 'rpm2cpio "$1" | (cd "$2" && cpio -idmu --quiet)', 'x', f, w + '/x')
+        if rc:
+            raise Stop(f'Could not unpack {os.path.basename(f)}: {tail(o, 3)}')
+    # The new kernel's build tools may be linked to a newer binutils than the installed one.
+    for f in glob.glob(rpmdir + '/binutils*.rpm'):
+        sh('sh', '-c', 'rpm2cpio "$1" | (cd "$2" && cpio -idmu --quiet)', 'x', f, w + '/x')
+    rc, o = sh('unshare', '-m', '--propagation', 'private', 'bash', '-c', TRIAL, 'trial', k, w, *want, timeout=1500)
+    status = read(w + '/status')
+    fails = {}
+    for m in want:
+        n = m.split('/')[0]
+        if read(f'{w}/{n}.rc').strip() != '0' or not re.search(rf'^{re.escape(m)}, .*: built', status, re.M):
+            log = read(f'{w}/{n}.log')
+            for l in re.findall(r'(/var/lib/dkms/\S+make\.log)', log):
+                log += read(w + '/var_lib_dkms.u' + l[len('/var/lib/dkms'):])
+            err = [l for l in log.splitlines() if re.search(r'error|No such|failed', l, re.I)]
+            fails[m] = tail('\n'.join(err) or log or o, 8)
+    if rc >= 90 and rc < 100:
+        raise Stop(f'The test area could not be set up (code {rc}): {tail(o, 3)}')
+    if not fails:   # keep the kernel source the sound driver fetched: the real build needs it
+        for f in glob.glob(w + '/var_cache_snd_hda_macbookpro.u/*.tar.xz'):
+            sh('cp', '-n', '--reflink=auto', f, '/var/cache/snd_hda_macbookpro/')
+    shutil.rmtree(w, ignore_errors=True)
+    return fails
+
+
+def store(excludes, repo=None, only=()):
+    """Resolve and download the update without installing it. [] when there is nothing."""
+    d = CACHE + '/store'
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(CACHE, mode=0o700, exist_ok=True)
+    cmd = ['dnf', '-y', 'upgrade', '--refresh', f'--store={d}'] + [f'--exclude={x}' for x in excludes]
+    if repo:
+        cmd.append(f'--enablerepo={repo}')
+    rc, o = sh(*cmd, *only, timeout=3600)
+    if rc:
+        raise Stop('The updates could not be downloaded or do not fit together yet. Try again tomorrow.\n' + tail(o, 12))
+    return load(d + '/transaction.json', {}).get('rpms', [])
+
+
+def nevra(s):
+    m = re.fullmatch(r'(.+)-(?:\d+:)?([^-]+)-([^-]+)\.([^.]+)', s)
+    return (m[1], f'{m[2]}-{m[3]}.{m[4]}') if m else (s, '')
+
+
+def test_updates(repo=None, only=()):
+    """Download and judge the pending updates. Returns the tested transaction."""
+    m = manifest()
+    user = pwd.getpwnam(m['user'])
+    if shutil.disk_usage('/').free < 10 * GIB:
+        raise Stop('Less than 10 GB free on the disk. Make room first.')
+    held = []
+    out.step('Downloading the updates')
+    tx = store(held, repo, only)
+    for _ in range(3):
+        if not tx:
+            break
+        more = []
+        for r in tx:
+            n, v = nevra(r['nevra'])
+            if r['action'] != 'Remove' and n == 'kernel-core' and v not in kernels():
+                out.step(f'Building your drivers for the new kernel {v}')
+                f = trial_build(v, CACHE + '/store/packages', m['dkms'])
+                if f:
+                    more += ['kernel', 'kernel-core', 'kernel-modules*', 'kernel-devel*', 'kernel-uki*', 'kernel-tools*']
+                    out.add('warn', f'Kernel {v} is held back: ' + ', '.join(f) + ' cannot be built for it',
+                            '\n'.join(f'{a}:\n{b}' for a, b in f.items()) +
+                            '\nYou keep your current kernel. A later kernel is tested again automatically.')
+                else:
+                    out.add('ok', f'New kernel {v}: all your drivers build', 'It gets a trial start before it becomes the default.')
+            if r['action'] in ('Install', 'Upgrade') and n == 'gnome-shell':
+                major = v.split('.')[0]
+                for e in m['extensions']:
+                    meta = load(f'{user.pw_dir}/.local/share/gnome-shell/extensions/{e}/metadata.json', {})
+                    if major not in [x.split('.')[0] for x in meta.get('shell-version', [])]:
+                        more += ['gnome-shell*', 'mutter*', 'gdm*', 'gnome-session*']
+                        out.add('warn', f'GNOME {major} is held back', f'{e} does not support it yet.')
+        more = [x for x in dict.fromkeys(more) if x not in held]
+        if not more:
+            break
+        held += more
+        out.step('Working out the update without the held-back parts')
+        tx = store(held, repo, only)
+    if not tx:
+        out.add('ok', 'Nothing to install' if not held else 'Nothing else to install')
+        return tx
+    out.step('Checking signatures and conflicts')
+    files = sorted(glob.glob(CACHE + '/store/packages/*.rpm'))
+    if files:
+        rc, o = sh('rpmkeys', '--checksig', *files)
+        bad = [l for l in o.splitlines() if 'signatures OK' not in l]
+        if rc or bad:
+            raise Stop('Some packages are not properly signed, so nothing will be installed.\n' + tail('\n'.join(bad), 8))
+    gone = [nevra(r['nevra'])[0] for r in tx if r['action'] == 'Remove']
+    vital = [g for g in gone if g in VITAL]
+    if vital:
+        raise Stop('This update would remove ' + ', '.join(vital) + ', which this Mac needs. Try again in a few days.')
+    if gone:
+        out.add('info', f"{plural(len(gone), 'package')} will be removed", ', '.join(gone))
+    if files:
+        new = set(sh('rpm', '-qpl', '--nosignature', *files)[1].splitlines())
+        hit = [p for p in m['files'] if p in new and p not in FILES]
+        if hit:
+            out.add('info', f"The update overwrites {plural(len(hit), 'file')} of your setup", '\n'.join(hit) +
+                    '\n"Restore changed files" can put your versions back.')
+    n = sum(r['action'] in ('Install', 'Upgrade') for r in tx)
+    names = sorted({nevra(r['nevra'])[0] for r in tx if r['action'] in ('Install', 'Upgrade')})
+    out.add('ok', f"{plural(n, 'package')} ready to install", ', '.join(names[:60]) + (' ...' if len(names) > 60 else ''))
+    return tx
+
+
+def power_ok():
+    if any(read(p).strip() == '1' for p in glob.glob('/sys/class/power_supply/ADP*/online')):
+        return True
+    return int(read('/sys/class/power_supply/BAT0/capacity', '100') or 100) >= 50
+
+
+def prune_kernels():
+    """/boot fills up because nothing removes old kernels here. Keep the two newest, the
+    default, the running one, and the oldest one, which is the long-term fallback."""
+    while shutil.disk_usage('/boot').free < GIB // 2:
+        ks = kernels()
+        keep = {ks[0], default_kernel(), os.uname().release, *ks[-2:]}
+        old = [k for k in ks if k not in keep]
+        if not old:
+            raise Stop('/boot is nearly full and no kernel can be removed safely.')
+        pk = [p for p in sh('rpm', '-qa', 'kernel*')[1].split() if p.endswith(old[0])]
+        rc, o = sh('dnf', '-y', 'remove', '--no-autoremove', f'--store={CACHE}/prune', *pk)
+        plan = [nevra(r['nevra'])[0] for r in load(CACHE + '/prune/transaction.json', {}).get('rpms', [])]
+        shutil.rmtree(CACHE + '/prune', ignore_errors=True)
+        if rc or not plan or any(not p.startswith('kernel') for p in plan):
+            raise Stop(f'/boot is nearly full and kernel {old[0]} could not be removed safely.\n' + tail(o, 5))
+        rc, o = sh('dnf', '-y', 'remove', '--no-autoremove', *pk)
+        if rc or old[0] in kernels():
+            raise Stop(f'Old kernel {old[0]} could not be removed.\n' + tail(o, 5))
+        for f in glob.glob('/var/cache/snd_hda_macbookpro/linux-*.tar.xz'):
+            if old[0].startswith(os.path.basename(f)[6:-7] + '-'):
+                os.unlink(f)
+        out.add('info', f'Removed the old kernel {old[0]} to make room')
+
+
+def update():
+    if root_subvol() != 'root':
+        raise Stop('You are in the rescue system. Go back to a restore point or restart first.')
+    if not power_ok():
+        raise Stop('Plug in the charger first.')
+    tx = test_updates()
+    if tx:
+        prune_kernels()
+        out.step('Making a restore point')
+        snap = take_snapshot('before update')
+        out.add('ok', 'Restore point made', snap)
+        out.step('Installing the updates. Do not switch the Mac off')
+        rc, o = sh('dnf', '-y', 'replay', CACHE + '/store', timeout=7200)
+        with open('/var/log/mbp-care-update.log', 'a') as f:
+            f.write(f'===== {time.ctime()}\n{o}\n')
+        if rc:
+            raise Stop('Installing failed. If something looks wrong now, use "Go back" with the restore point ' +
+                       f'{snap}.\n' + tail(o, 12))
+        shutil.rmtree(CACHE + '/store', ignore_errors=True)
+        sh('dnf', '-y', 'offline', 'clean')   # an older batch prepared by the Software app no longer fits
+        out.add('ok', 'Updates installed')
+        if sh('dnf', 'needs-restarting')[0] == 1:
+            out.reboot = True
+    checks(fix=True)
+    remember()
+
+
+def test_release(rel):
+    """Would the drivers and extensions work on another Fedora release?"""
+    if not re.fullmatch(r'\d{2}', rel):
+        raise Stop('Give a Fedora version number, for example 46.')
+    m = manifest()
+    user = pwd.getpwnam(m['user'])
+    opts = [f'--releasever={rel}', '--repo=fedora,updates']
+    out.step(f'Looking at Fedora {rel}')
+    rc, o = sh('dnf', '-y', *opts, 'repoquery', '--latest-limit=1', '--arch=x86_64', '--qf=PKG %{name} %{version}-%{release}\n',
+               'kernel-core', 'gnome-shell')
+    found = dict(re.findall(r'PKG (\S+) (\S+)', o))
+    if rc or 'kernel-core' not in found:
+        raise Stop(f'Fedora {rel} is not available yet.')
+    k = found['kernel-core'] + '.x86_64'
+    d = CACHE + '/release'
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    if '-0.rc' in k:
+        out.add('warn', f'Fedora {rel} is still in development', 'Failures below may be gone by its release. Test again then.')
+    out.step(f'Downloading its kernel {k}')
+    rc, o = sh('dnf', '-y', *opts, 'download', '--arch=x86_64', f'--destdir={d}', f'kernel-core-{k}', f'kernel-devel-{k}', 'binutils', timeout=1800)
+    if rc:
+        raise Stop('The download failed.\n' + tail(o, 6))
+    out.step('Building your drivers for it')
+    f = trial_build(k, d, m['dkms'])
+    shutil.rmtree(d, ignore_errors=True)
+    if f:
+        out.add('bad', 'Drivers that cannot be built: ' + ', '.join(f), '\n'.join(f'{a}:\n{b}' for a, b in f.items()))
+    else:
+        out.add('ok', f'All your drivers build for kernel {k}')
+    major = found.get('gnome-shell', '?').split('.')[0]
+    for e in m['extensions']:
+        meta = load(f'{user.pw_dir}/.local/share/gnome-shell/extensions/{e}/metadata.json', {})
+        ok = major in [x.split('.')[0] for x in meta.get('shell-version', [])]
+        out.add('ok' if ok else 'bad', f"{e} {'supports' if ok else 'does not list'} GNOME {major}")
+
+
+# --- commands ---------------------------------------------------------------------------------
+
+def stamp():
+    return max((int(os.stat(p).st_mtime) for p in glob.glob('/usr/lib/sysimage/rpm/rpmdb.sqlite*')
+                if not p.endswith('-shm')), default=0)
+
+
+def remember():
+    st = load(STATE, {})
+    st['rpm_stamp'] = stamp()
+    save(STATE, st)
+
+
+def finish(cmd):
+    w, fixed = out.worst(), sum(r['level'] == 'fixed' for r in out.results)
+    extra = ' Restart to finish.' if out.reboot else ''
+    if w == 'bad':
+        out.done(cmd, 'stop', 'Some problems need attention.' + extra)
+    elif w == 'warn':
+        out.done(cmd, 'attention', 'Working, with a few things to know.' + extra)
+    else:
+        out.done(cmd, 'good', (f"Fixed {plural(fixed, 'thing')}. " if fixed else '') + 'Everything is in order.' + extra)
+
+
+def report():
+    st = load(STATUS, {})
+    last = st.get('last', {})
+    print(f"MBP Care report, {time.ctime()}\nMac: {read('/sys/class/dmi/id/product_name').strip()}")
+    print(f"System: {(re.search(r'PRETTY_NAME=\"(.*)\"', read('/etc/os-release')) or [0, '?'])[1]}, kernel {os.uname().release}")
+    print(f"Last run: {last.get('cmd', '-')} at {time.ctime(last.get('time', 0))}: {last.get('summary', '-')}")
+    for r in last.get('results', []):
+        print(f"[{r['level']}] {r['title']}")
+        if r['detail'] and r['level'] in ('bad', 'warn', 'fixed'):
+            print('    ' + r['detail'].replace('\n', '\n    '))
+    for k, v in st.get('bad_kernels', {}).items():
+        print(f'Kernel not used: {k} ({v})')
+    print('\nThis Mac runs custom DKMS drivers (mbp-modules, snd_hda_macbookpro, t1bridge-dkms, v4l2loopback)\n'
+          'and helpers from https://github.com/scenegore/t1linux.')
+
+
+def start(args):
+    if sh('systemctl', 'is-active', 'mbp-care-job.service')[1].strip() in ('active', 'activating'):
+        raise Stop('MBP Care is already working on something.')
+    open(JOB, 'w').close()
+    os.chmod(JOB, 0o644)
+    uid = os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or '1000'
+    rc, o = sh('systemd-run', '--quiet', '--collect', '--unit=mbp-care-job', f'--setenv=PKEXEC_UID={uid}',
+               'systemd-inhibit', '--what=sleep:shutdown:handle-lid-switch', '--who=MBP Care',
+               '--why=System update or repair in progress', '--mode=block', '/usr/local/bin/mbp-care', '--job', *args)
+    if rc:
+        raise Stop(f'Could not start: {o}')
+
+
+def main():
+    a = sys.argv[1:]
+    job = a[:1] == ['--job']
+    a = a[1:] if job else a
+    cmd = a[0] if a else 'help'
+    if cmd in ('help', '-h', '--help'):
+        return print(__doc__)
+    if cmd == 'report':
+        return report()
+    if cmd not in ('start', 'check', 'update', 'repair', 'verify', 'baseline', 'restore-changed', 'snapshots', 'rollback',
+                   'retry-kernel', 'boot'):
+        sys.exit(f'unknown command: {cmd} (see mbp-care --help)')
+    if os.geteuid():
+        sys.exit('mbp-care: run this with sudo')
+    os.umask(0o022)
+    for d, mode in ((VAR, 0o755), (RUN, 0o755), (CACHE, 0o700)):
+        os.makedirs(d, mode=mode, exist_ok=True)
+    if cmd == 'start':
+        try:
+            return start(a[1:])
+        except Stop as e:
+            sys.exit(str(e))
+    if job:
+        out.job = open(JOB, 'a')
+    lock = open(RUN + '/lock', 'w')
+    for i in range(1800):   # one at a time; wait for the start-up check to finish
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if i == 0:
+                out.step('Waiting for another check to finish')
+            time.sleep(1)
+    else:
+        out.done(cmd, 'stop', 'MBP Care is still busy with something else. Try again later.')
+        sys.exit(1)
+    try:
+        if cmd == 'check':
+            if a[1:2] == ['--release'] and len(a) > 2:
+                test_release(a[2])
+                w = out.worst()
+                out.done('check-release', 'good' if w == 'ok' else 'stop', f'Fedora {a[2]} looks compatible.' if w == 'ok'
+                         else f'Do not upgrade to Fedora {a[2]} yet.')
+            else:
+                repo = a[a.index('--enablerepo') + 1] if '--enablerepo' in a else None
+                only = [x for x in a[1:] if not x.startswith('--') and x != repo]
+                tx = test_updates(repo, only)
+                held = out.worst() != 'ok'
+                out.done('check', 'attention' if held else 'good',
+                         'Your Mac is up to date.' if not tx and not held else
+                         'Safe to update; one part is held back for now.' if tx and held else
+                         'No safe updates right now. You keep what works.' if held else 'Safe to update.')
+                if repo or only:
+                    shutil.rmtree(CACHE + '/store', ignore_errors=True)
+        elif cmd == 'update':
+            update()
+            finish(cmd)
+        elif cmd in ('repair', 'verify', 'restore-changed'):
+            checks(fix=cmd != 'verify', restore_changed=cmd == 'restore-changed')
+            remember()
+            finish('repair' if cmd != 'verify' else cmd)
+        elif cmd == 'boot':
+            # Unattended: put missing files back only when an update could have removed them.
+            checks(fix=True, all_files=load(STATE, {}).get('rpm_stamp') != stamp())
+            remember()
+            finish(cmd)
+        elif cmd == 'baseline':
+            baseline()
+            out.done(cmd, 'good', 'Current setup saved.')
+        elif cmd == 'snapshots':
+            for s in list_snaps():
+                print(f"{s['name']}  {s['why']}  kernel {s['kernel']}")
+        elif cmd == 'rollback':
+            if len(a) < 2:
+                raise Stop('Which restore point? See: mbp-care snapshots')
+            rollback(a[1])
+            out.done(cmd, 'good', 'Restart now to finish going back.')
+        elif cmd == 'retry-kernel':
+            st = load(STATE, {})
+            st['bad_kernels'] = {}
+            st.pop('armed', None)
+            save(STATE, st)
+            checks(fix=True)
+            finish('repair')
+    except Stop as e:
+        first, _, rest = str(e).partition('\n')
+        out.add('bad', first, rest)
+        out.done(cmd, 'stop', first)
+        sys.exit(1)
+    except Exception as e:
+        import traceback
+        out.add('bad', 'MBP Care itself hit an error', traceback.format_exc())
+        out.done(cmd, 'stop', f'MBP Care itself hit an error: {e}')
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
