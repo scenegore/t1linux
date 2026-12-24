@@ -1,0 +1,9 @@
+[Unit]
+Description=MBP Care: check two minutes after start-up
+
+[Timer]
+OnBootSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

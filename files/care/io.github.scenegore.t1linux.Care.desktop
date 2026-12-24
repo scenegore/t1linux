@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MBP Care
+Comment=Test updates before installing them, and repair this MacBook's setup
+Exec=/usr/local/bin/mbp-care-gui
+Icon=io.github.scenegore.t1linux.Care
+Categories=System;
+Keywords=update;upgrade;repair;fix;kernel;driver;rollback;restore;macbook;
