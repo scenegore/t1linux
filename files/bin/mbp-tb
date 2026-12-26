@@ -62,6 +62,20 @@ offside() {
   echo $1 >> $ST
 }
 sus() { local i; for i in $(seq $1); do [ "$(cat $D/$RP/power/runtime_status)" = suspended ] && return 0; sleep 0.1; done; return 1; }
+# what is plugged into the USB-C ports (first hit), or nothing. A refresh cuts everything on them for ~17 s.
+plugged() {
+  local f b p r
+  for f in /sys/bus/thunderbolt/devices/[0-9]-[1-9]*; do [ -e "$f" ] && { echo "TB device ${f##*/}"; return; }; done
+  for f in /sys/class/drm/card*-DP-* /sys/class/drm/card*-HDMI-*; do
+    [ -e "$f/status" ] && read -r r < "$f/status" && [ "$r" = connected ] && { echo "display ${f##*/}"; return; }
+  done
+  for p in $(usbports 1) $(usbports 2); do f=$(pdev $p); [ -e "$f" ] && { echo "USB device ${f##*/}"; return; }; done
+  for b in /sys/bus/usb/devices/usb[0-9]*; do
+    case $(readlink -f "$b") in */0000:00:01.[12]/*)
+      for f in /sys/bus/usb/devices/${b##*usb}-[0-9]*; do case $f in *:*) continue;; esac
+        [ -e "$f" ] && { echo "USB device ${f##*/}"; return; }; done;; esac
+  done
+}
 case ${1:-status} in
   off)
     # A refresh dropped by this sleep leaves the root ports on auto (runtime D3). offside must start
@@ -119,10 +133,14 @@ case ${1:-status} in
       drv=$(for d in $(find $(readlink -f $D/$up) -type d -name '0000:*'); do basename "$(readlink $d/driver 2>/dev/null)" 2>/dev/null; done | sort -u | tr '\n' ' ')
       case "$drv" in *thunderbolt*xhci_hcd*) ;; *) echo "$RP: side degraded (drivers: $drv), refresh skipped"; exit 0;; esac
     done
+    # not with something plugged in: monitors, USB and Ethernet would drop out again 20 s after every wake
+    r=$(plugged); [ -z "$r" ] || { echo "refresh: $r in use, skipped"; exit 0; }
     for s in 1 2; do side $s; echo auto > $D/$RP/power/control; done
     echo "refresh: root ports on auto, waiting ${W}s"
     for i in $(seq $W); do sleep 1; [ -e $SL ] && { echo "refresh: a sleep started, refresh dropped"; exit 0; }; done
     lock; [ -e $SL ] && { echo "refresh: a sleep started, refresh dropped"; exit 0; }
+    r=$(plugged); [ -z "$r" ] || { for s in 1 2; do side $s; echo on > $D/$RP/power/control; done
+      echo "refresh: $r plugged in meanwhile, skipped"; exit 0; }
     "$0" off; "$0" on
     echo "refresh: done" ;;
   status)
