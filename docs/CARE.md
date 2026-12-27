@@ -4,8 +4,9 @@ Tests Fedora updates against the custom drivers before installing them, repairs 
 No AI and no account needed. Open **MBP Care** from the app grid, or use `sudo mbp-care --help`.
 
 ## Normal use
-1. **Check for Updates**: downloads the updates and builds every driver for a new kernel in an isolated copy. Installs nothing.
-2. **Install Updates**: makes a restore point, installs, repairs, checks. Closing the window does not stop it.
+1. **Check for Updates**: downloads the updates and builds every driver for a new kernel in an isolated copy. It also lists
+   Flatpak updates. Installs nothing.
+2. **Install Updates**: updates Flatpak apps (system-wide and your own), makes a restore point, installs, repairs, checks. Closing the window does not stop it.
 3. Restart if asked. A new kernel gets **one trial start** and becomes the default only after it passes the
    check that runs two minutes after start-up.
 
@@ -26,7 +27,7 @@ beforehand and no restore point, so MBP Care is the better place to update.
 - Prove that a new version behaves well. It tests that drivers build and load and that hardware shows up, not
   sleep, picture quality or battery life.
 - Upgrade to the next Fedora version. *Test Next Fedora Version* tells you whether to; the Software app does it.
-- Update Flatpak apps (the Software app does; they cannot break the drivers).
+- Undo updates of Flatpak apps installed only for you: *Go Back* leaves your home folder alone.
 
 ## After changing the setup on purpose
 Menu, *Save Current Setup*, while everything works. Otherwise removed files come back after the next update.

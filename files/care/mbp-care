@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """MBP Care: keep a customised MacBook Pro (2016-2017, T1) on Fedora updatable.
 
-  mbp-care check            download pending updates and test them; installs nothing
+  mbp-care check            download pending updates and test them, list Flatpak updates; installs nothing
   mbp-care check --release N   test whether Fedora N would work with the drivers
-  mbp-care update           test, take a restore point, install, repair, verify
+  mbp-care update           update Flatpaks; test, take a restore point, install, repair, verify
   mbp-care repair           check this Mac and fix what can be fixed
   mbp-care verify           the same checks, but change nothing
   mbp-care baseline         save the current setup as the known-good one
@@ -472,12 +472,12 @@ def manifest():
 
 # --- the user's desktop session ----------------------------------------------------------
 
-def as_user(user, *cmd, timeout=30):
+def as_user(user, *cmd, timeout=30, stdin=None):
     rt = f'/run/user/{user.pw_uid}'
     if not os.path.exists(rt + '/bus'):
         return 127, ''
     return sh('runuser', '-u', user.pw_name, '--', 'env', f'XDG_RUNTIME_DIR={rt}', f'HOME={user.pw_dir}',
-              f'DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus', *cmd, timeout=timeout)
+              f'DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus', *cmd, timeout=timeout, stdin=stdin)
 
 
 def enabled_extensions(user):
@@ -991,6 +991,58 @@ def test_updates(repo=None, only=()):
     return tx
 
 
+def flatpak(user, scope, *args, stdin=None, timeout=3600):
+    """Run flatpak for the system-wide apps, or as the user for the apps in their home folder."""
+    if scope == '--system':
+        return sh('flatpak', *args, scope, stdin=stdin, timeout=timeout)
+    return as_user(user, 'flatpak', *args, scope, stdin=stdin, timeout=timeout)
+
+
+def flatpak_pending(user, scope):
+    """What an update would change. Asks flatpak itself and answers no: `remote-ls --updates`
+    misses related parts and fails on remotes without a summary, such as local builds."""
+    rc, o = flatpak(user, scope, 'update', stdin='n\n', timeout=300)
+    apps = re.findall(r'^\s*\d+\.\t[^\t]*\t([^\t]+)\t[^\t]+\t[a-z]', o, re.M)
+    if rc and not apps:
+        out.add('warn', 'Could not look for Flatpak updates', tail(o, 6))
+    return list(dict.fromkeys(apps))
+
+
+def flatpaks(install):
+    """List or install Flatpak updates. They cannot break drivers, so a problem here never stops
+    the rest. Returns whether any are waiting."""
+    if not shutil.which('flatpak', path=ENV['PATH']):
+        return False
+    user = owner()
+    out.step('Looking for Flatpak updates')
+    todo = {}
+    for scope in ('--system', '--user'):
+        if scope == '--user' and not os.path.exists(f'/run/user/{user.pw_uid}/bus'):
+            out.add('info', 'Flatpak apps in your home folder were not checked', 'You are not logged in to the desktop.')
+            continue
+        apps = flatpak_pending(user, scope)
+        if apps:
+            todo[scope] = apps
+    names = [a for apps in todo.values() for a in apps]
+    if not names:
+        return False
+    if not install:
+        out.add('ok', f"{plural(len(names), 'Flatpak update')} ready to install", ', '.join(names))
+        return True
+    out.step('Updating Flatpak apps')
+    done, left = [], []
+    for scope, apps in todo.items():
+        rc, o = flatpak(user, scope, 'update', '-y', '--noninteractive')
+        still = flatpak_pending(user, scope)
+        done += [a for a in apps if a not in still]
+        left += [a for a in apps if a in still]
+        if rc or still:
+            out.add('warn', 'Some Flatpak apps could not be updated', ', '.join(still) + '\n' + tail(o, 8))
+    if done:
+        out.add('ok', f"{plural(len(done), 'Flatpak')} updated", ', '.join(done) + '\nApps that are open use the new version after you reopen them.')
+    return bool(left)
+
+
 def power_ok():
     if any(read(p).strip() == '1' for p in glob.glob('/sys/class/power_supply/ADP*/online')):
         return True
@@ -1024,6 +1076,7 @@ def prune_kernels():
 def update():
     if root_subvol() != 'root':
         raise Stop('You are in the rescue system. Go back to a restore point or restart first.')
+    flatpaks(install=True)   # first, so a problem with the system updates cannot keep them back
     if not power_ok():
         raise Stop('Plug in the charger first.')
     tx = test_updates()
@@ -1184,8 +1237,17 @@ def main():
             else:
                 repo = a[a.index('--enablerepo') + 1] if '--enablerepo' in a else None
                 only = [x for x in a[1:] if not x.startswith('--') and x != repo]
-                tx = test_updates(repo, only)
+                apps = flatpaks(install=False) if not (repo or only) else False
+                try:
+                    tx = test_updates(repo, only)
+                except Stop as e:
+                    if not apps:
+                        raise
+                    first, _, rest = str(e).partition('\n')   # the Flatpaks can still be installed
+                    out.add('warn', first, rest)
+                    tx = []
                 held = out.worst() != 'ok'
+                tx = tx or apps
                 out.done('check', 'attention' if held else 'good',
                          'Your Mac is up to date.' if not tx and not held else
                          'Safe to update; one part is held back for now.' if tx and held else
