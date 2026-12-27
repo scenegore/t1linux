@@ -102,6 +102,10 @@ the input (playback continues).
    `files/icons/hicolor/scalable/apps/t1linux-touchbar.svg` to
    `~/.local/share/icons/hicolor/scalable/apps/`, log out once, then `gnome-extensions enable t1-touchbar@t1linux`.
 7. `authselect enable-feature with-fingerprint`, then enrol with `fprintd-enroll`.
+   sudo and permission dialogs show the password field only after Touch ID gives up, 30 s by default.
+   To make that 5 s: `authselect create-profile mbp --base-on=local`, add `timeout=5` after `pam_fprintd.so` in
+   `/etc/authselect/custom/mbp/system-auth`, then `authselect select custom/mbp with-fingerprint` plus
+   your other features (`authselect current` lists them).
 8. `systemctl enable mbp-t1-sleep.service` (the installer does this if t1bridge is present).
 9. Optional top bar status (battery watts, CPU usage and temperature, iGPU/dGPU in use; never
    wakes the Radeon): copy `files/gnome-extension/mbp-status@t1linux` to
